@@ -240,6 +240,11 @@ cell's middle, away from its blurred edges. Nearly identical shades (a total RGB
 of 18 or less, typical of compression noise) count as one colour, so noise can't outvote
 the real colour; the result only uses colours from the original. It then scales that
 restored picture by a whole number, so every pixel comes out the same size.
+In animations, each cell also stays steady from frame to frame: GIFs that were re-quantised
+frame by frame scatter the same colour over slightly different shades, which could tip a
+cell that is nearly a tie between two colours either way and make it flicker. A cell whose
+pixels only changed that way (each within 60 of how it looked before, and its average
+colour within 18) keeps the colour it had then; real changes, fades included, still show.
 
 Some animations add a part on a grid of its own, such as a speech bubble whose text was
 enlarged 3× while the sprites were enlarged 3.5×. upscale-gif finds the cells the main

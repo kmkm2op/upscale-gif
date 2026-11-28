@@ -583,29 +583,69 @@ public class UpscaleGifGridRestore {
     // One frame: the main colours (B) and badly explained cells (bad: a quarter or more of the
     // middle far from the main colour); px gets the frame's colours, mapped when restoring
     uint[] B; bool[] bad; uint[] px;
-    void Cells(byte[] f, int b, bool map, System.Collections.Generic.Dictionary<uint, long> n) {
+    void Cells(byte[] f, int b, bool map, System.Collections.Generic.Dictionary<uint, long> n, bool steady) {
         B = new uint[bw * bh]; bad = new bool[bw * bh]; px = new uint[w * h];
         for (int i = 0; i < w * h; i++) { uint c = Px(f, b + i * 4); px[i] = map ? Map(c) : c; }
         var cnt = new System.Collections.Generic.Dictionary<uint, int>[bw];
         for (int k = 0; k < bw; k++) cnt[k] = new System.Collections.Generic.Dictionary<uint, int>();
+        var look = new System.Collections.Generic.List<uint>[bw];
+        for (int k = 0; k < bw; k++) look[k] = new System.Collections.Generic.List<uint>();
         for (int r = 0; r < bh; r++) {
             for (int y = ys[r]; y >= 0 && y <= ye[r]; y++) {
                 if (cy[y] < 0) continue;
                 for (int x = 0; x < w; x++) {
                     if (cx[x] < 0) continue;
                     uint c = px[y * w + x];
+                    if (steady) look[cx[x]].Add(Px(f, b + (y * w + x) * 4));
                     int m; cnt[cx[x]].TryGetValue(c, out m); cnt[cx[x]][c] = m + 1;
                     if (n != null) { long v; n.TryGetValue(c, out v); n[c] = v + 1; }
                 }
             }
             for (int k = 0; k < bw; k++) {
                 bool any; uint best = Pick(cnt[k], out any);
+                if (steady) { best = Steady(r * bw + k, look[k].ToArray(), best, any); look[k].Clear(); }
                 int all = 0, far = 0;
                 foreach (var e in cnt[k]) { all += e.Value; if (Dist(e.Key, best) > 60) far += e.Value; }
                 B[r * bw + k] = best; bad[r * bw + k] = all > 0 && (double)far / all >= 0.25;
                 cnt[k].Clear();
             }
         }
+    }
+    // Keeps a cell steady from frame to frame. GIFs re-quantised frame by frame scatter the
+    // same colour over shades up to about 60 apart (the sum of the RGB differences), which can
+    // tip a near tie in the middle of a cell either way. So when its middle (the pixels as
+    // read, s) looks like one it had before, it keeps the colour picked then: each pixel within
+    // 60 of it, and the average colour within 18 (noise scatters pixels but hardly moves the
+    // average; a real change, a fade too, moves it). Of its last 16 looks, the closest counts.
+    System.Collections.Generic.List<uint[]>[] looks;
+    System.Collections.Generic.List<uint>[] lookCols;
+    uint Steady(int cell, uint[] s, uint best, bool any) {
+        if (looks == null) {
+            looks = new System.Collections.Generic.List<uint[]>[bw * bh]; lookCols = new System.Collections.Generic.List<uint>[bw * bh];
+            for (int i = 0; i < bw * bh; i++) { looks[i] = new System.Collections.Generic.List<uint[]>(); lookCols[i] = new System.Collections.Generic.List<uint>(); }
+        }
+        var L = looks[cell]; int b = -1; double bd = 0;
+        for (int i = L.Count - 1; i >= 0; i--) {
+            uint[] m = L[i]; if (m.Length != s.Length) continue;
+            bool same = true; for (int j = 0; j < s.Length && same; j++) same = m[j] == s[j];
+            if (same) { b = i; break; }
+            int d0 = 0, d1 = 0, d2 = 0; bool ok = true;
+            for (int j = 0; j < s.Length && ok; j++) {
+                if ((m[j] & 255) != (s[j] & 255)) { ok = false; break; }
+                int u0 = (int)(s[j] >> 24) - (int)(m[j] >> 24), u1 = (int)((s[j] >> 16) & 255) - (int)((m[j] >> 16) & 255), u2 = (int)((s[j] >> 8) & 255) - (int)((m[j] >> 8) & 255);
+                d0 += u0; d1 += u1; d2 += u2;
+                if (Math.Abs(u0) + Math.Abs(u1) + Math.Abs(u2) > 60) ok = false;
+            }
+            if (!ok) continue;
+            double e = (double)(Math.Abs(d0) + Math.Abs(d1) + Math.Abs(d2)) / s.Length;
+            if (e <= 18 && (b < 0 || e < bd)) { b = i; bd = e; }
+        }
+        if (b >= 0) return lookCols[cell][b];
+        if (any && s.Length > 0) {
+            L.Add(s); lookCols[cell].Add(best);
+            if (L.Count > 16) { L.RemoveAt(0); lookCols[cell].RemoveAt(0); }
+        }
+        return best;
     }
     int Near(System.Collections.Generic.HashSet<int> S, int r, int c) {
         int m = 0;
@@ -626,7 +666,7 @@ public class UpscaleGifGridRestore {
         double[] ex = new double[w], ey = new double[h]; long ncand = 0, frames = 0;
         int frame = w * h * 4;
         for (int b = 0; b + frame <= rgba.Length; b += frame) {
-            Cells(rgba, b, false, n);
+            Cells(rgba, b, false, n, false);
             var bs = BadSet();
             foreach (int key in bs) {
                 int r = key / 65536, c = key % 65536;
@@ -773,7 +813,7 @@ public class UpscaleGifGridRestore {
         }
         var FT = new long[G.Count]; long FB = 0; int fdone = 0, frame = w * h * 4;
         for (int b = 0; b + frame <= rgba.Length && fdone < 3; b += frame) {
-            Cells(rgba, b, true, null); O.Clear(); Onone.Clear(); E.Clear(); GC.Clear(); GCnone.Clear();
+            Cells(rgba, b, true, null, false); O.Clear(); Onone.Clear(); E.Clear(); GC.Clear(); GCnone.Clear();
             var U = Region();
             if (U.Count == 0) continue;
             var LC = new System.Collections.Generic.List<int>(); var LM = new System.Collections.Generic.List<long>();
@@ -1046,7 +1086,7 @@ public class UpscaleGifGridRestore {
     }
 
     public byte[] RestoreFrame(byte[] f, out byte[] layer, out byte[] frameLayer) {
-        Cells(f, 0, true, null);
+        Cells(f, 0, true, null, true);
         // (the layers first: a speech bubble changes the main cells under it)
         frameLayer = null;
         layer = ov ? LayerFrame(out frameLayer) : null;
