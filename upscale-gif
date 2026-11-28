@@ -9,10 +9,12 @@
 # mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
 # Frames are upscaled by the model, then downsampled to the chosen size with -d: lanczos
 # (default), spline, bicubic or area. Every frame keeps its original timing, and audio is kept
-# for mp4/webm output. -m nearest is nearest-neighbour scaling for pixel art: no AI and no
-# GPU, whole multiples (2x, 3x...) of the size. -t: where the temporary frames go, disk (the
-# default) or ram (only if they fit in half the available memory; the settings window offers
-# it then).
+# for mp4/webm output. For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of
+# the size: -m nearest is plain nearest-neighbour scaling, and -m pixel-art-restore first
+# brings pixel art that was already enlarged (or blurred) back to its own pixels. -m none
+# converts only: no upscaling, the original size unless -w/-H is given. -t: where the
+# temporary frames go, disk (the default) or ram (only if they fit in half the available
+# memory; the settings window offers it then).
 # Made for GIFs, short clips and images; long videos are better served by a video upscaler
 # such as Video2X or REAL Video Enhancer.
 #
@@ -72,9 +74,15 @@ MODEL_ORDER=(upscayl-standard-4x upscayl-lite-4x digital-art-4x high-fidelity-4x
     4xNomos8kSC 4x_NMKD-Superscale-SP_178000_G remacri-4x ultrasharp-4x ultramix-balanced-4x
     uniscale_restore realesrgan-x4plus RealESRGAN_General_x4_v3 realesrgan-x4plus-anime
     4xHFA2k)
-# Not an AI model: plain nearest-neighbour scaling, which keeps pixel art's hard edges
+# Not AI models: plain nearest-neighbour scaling, which keeps pixel art's hard edges, and the
+# same after bringing pixel art that was already enlarged back to its own pixels
 NEAREST=nearest
-NEAREST_DESC="Pixel art: nearest neighbour, sharp square pixels (no AI, no GPU needed)"
+NEAREST_DESC="Pixel art: plain nearest neighbour, sharp square pixels (no AI, no GPU needed)"
+RESTORE=pixel-art-restore
+RESTORE_DESC="Pixel art restore: redraws enlarged or blurry pixel art on its own pixel grid, then nearest neighbour (no AI)"
+# No upscaling at all, only a change of format: the Convert task
+CONVERT=none
+no_ai() { [[ $1 == "$NEAREST" || $1 == "$RESTORE" || $1 == "$CONVERT" ]]; }
 declare -A FMT_DESC=(
     [gif]="GIF" [webm]="WebM (VP9, keeps transparency and audio)"
     [avif]="AVIF (AV1, keeps transparency)" [mp4]="MP4 (H.264, keeps audio, no transparency)"
@@ -277,7 +285,7 @@ upscayl_custom=${settings[0]:-} upscayl_gpu=${settings[1]:-}
 CUSTOM_MODELS=${UPSCAYL_CUSTOM_MODELS:-$upscayl_custom}
 
 # Every usable model (built-in first) and the folder it lives in
-declare -A MODEL_DIR=([$NEAREST]=-)
+declare -A MODEL_DIR=([$NEAREST]=- [$RESTORE]=- [$CONVERT]=-)
 MODEL_LIST=()
 add_models() {
     local p n
@@ -344,7 +352,8 @@ check() {
     fi
     echo "Models folder:  ${MODELS:-NOT FOUND (set UPSCAYL_MODELS)}"; [[ -n $MODELS ]] || ok=1
     [[ -n $MODELS ]] && echo "Models:         ${builtin[*]}"
-    echo "                (also $NEAREST: nearest neighbour for pixel art, no AI or GPU needed)"
+    echo "                (also, with no AI or GPU needed: $NEAREST, plain nearest neighbour for pixel art;"
+    echo "                $RESTORE, pixel art restored to its own pixels first; $CONVERT, convert only)"
     [[ -z $APP_MODELS ]] || { echo "Upscayl app:    $APP_MODELS"; echo "                ${app[*]}"; }
     src="Upscayl settings"; [[ -n ${UPSCAYL_CUSTOM_MODELS:-} ]] && src=UPSCAYL_CUSTOM_MODELS
     if [[ -z $CUSTOM_MODELS ]]; then
@@ -910,9 +919,9 @@ fi
 for f in ffmpeg ffprobe numfmt; do have $f || die "$f is required but not installed"; done
 [[ -z $gpu || $gpu =~ ^(auto|[0-9]+(,[0-9]+)*)$ ]] || die "GPU must be auto, a number or a list like 0,1 (see -c)"
 # Check the upscaler and GPU before asking for anything, rather than failing after extracting
-# the frames. Without them only nearest-neighbour scaling is possible.
+# the frames. Without them only pixel-art scaling and converting are possible.
 upscaler_error=""
-if [[ $model != "$NEAREST" ]]; then
+if ! no_ai "$model"; then
     upscaler_error=$(bundle_error)
     [[ -n $upscaler_error || -n $UPSCAYL ]] \
         || upscaler_error="Upscayl not found. Install it, or set UPSCAYL_BIN to the path of upscayl-bin (run with -c for details)."
@@ -921,9 +930,9 @@ if [[ $model != "$NEAREST" ]]; then
 fi
 if [[ -n $upscaler_error ]]; then
     [[ -z $model ]] || die "$upscaler_error
-(-m $NEAREST, nearest neighbour for pixel art, works without it.)"
-    # The settings window then offers only nearest neighbour, and says why
-    MODEL_DIR=([$NEAREST]=-) MODEL_LIST=()
+(-m $NEAREST or -m $RESTORE for pixel art, and -m $CONVERT to convert only, work without it.)"
+    # The settings window then offers only those, and says why
+    MODEL_DIR=([$NEAREST]=- [$RESTORE]=- [$CONVERT]=-) MODEL_LIST=()
 fi
 for g in ${gpu//,/ }; do
     (( ${#GPU_LIST[@]} )) || break
@@ -939,9 +948,9 @@ for line in "${GPU_LIST[@]}"; do software_gpu "$line" || { gpu_warn=x; break; };
 [[ -z $temp || $temp =~ ^(ram|disk)$ ]] || die "-t must be disk or ram"
 
 # Remembered choices from the last run
-last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_temp=disk last_dir=$HOME
+last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_temp=disk last_dir=$HOME
 [[ -f $CONF ]] && source "$CONF"
-if [[ -z $last_model || -z ${MODEL_DIR[$last_model]:-} ]]; then
+if [[ -z $last_model || -z ${MODEL_DIR[$last_model]:-} || $last_model == "$CONVERT" ]]; then
     last_model=${MODEL_LIST[0]:-}
     for m in "${MODEL_ORDER[@]}"; do [[ -z ${MODEL_DIR[$m]:-} ]] || { last_model=$m; break; }; done
 fi
@@ -1047,14 +1056,27 @@ fi
 [[ " ${formats[*]} " == *" $default_format "* ]] || default_format=${formats[0]}
 
 # --- Settings window (only for what wasn't given on the command line) ----------------
-if [[ -z $model || -z $format || ( -z $width && -z $height ) ]]; then
+if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVERT" ) ]]; then
     gui || die "missing -m/-f/-w options (and no desktop session for the settings window)"
 
+    # Upscale, or only convert to another format at the same size
+    task_items=()
+    for t in "$last_task" upscale convert; do
+        case $t in
+            upscale) item="Upscale — make it bigger with the model below" ;;
+            convert) item="Convert — change the format only: same size, no AI" ;;
+            *) continue ;;
+        esac
+        [[ " ${task_items[*]} " == *" $item "* ]] || task_items+=("$item")
+    done
+
     model_items=()
-    for m in "$last_model" "${MODEL_ORDER[@]}" "$NEAREST" "${MODEL_LIST[@]}"; do
-        [[ -n $m && -n ${MODEL_DIR[$m]:-} ]] || continue
+    for m in "$last_model" "${MODEL_ORDER[@]}" "$RESTORE" "$NEAREST" "${MODEL_LIST[@]}"; do
+        [[ -n $m && -n ${MODEL_DIR[$m]:-} && $m != "$CONVERT" ]] || continue
         if [[ $m == "$NEAREST" ]]; then
             item="$m — $NEAREST_DESC"
+        elif [[ $m == "$RESTORE" ]]; then
+            item="$m — $RESTORE_DESC"
         elif [[ -n ${DESC[$m]:-} ]]; then
             item="$m — ${DESC[$m]}"
         else
@@ -1100,7 +1122,7 @@ if [[ -z $model || -z $format || ( -z $width && -z $height ) ]]; then
     [[ -z $gpu_warn ]] || warn+="\n⚠ $gpu_warn"
     if [[ -n $upscaler_error ]]; then
         e=${upscaler_error//&/&amp;}; e=${e//</&lt;}; e=${e//>/&gt;}
-        warn+="\n⚠ Only nearest-neighbour scaling is available: <small>$e</small>"
+        warn+="\n⚠ No AI upscaling is available, only pixel-art scaling and converting: <small>$e</small>"
     fi
     [[ $temp_where == RAM ]] || (( need <= free )) || warn+="\n⚠ Not enough free space in $WORKROOT."
 
@@ -1108,15 +1130,20 @@ if [[ -z $model || -z $format || ( -z $width && -z $height ) ]]; then
     custom_help="<small><b>Custom width:</b> type a width in pixels, e.g. <tt>$(even $((src_w * 3)))</tt>, to use instead of <i>Output size</i>.
 Height follows the original aspect ratio, and both are rounded to even numbers.
 Up to <b>$((src_w * 4))</b> px (4× the original) stays sharp with 4× models; beyond a model's scale it's stretched.
-<i>$NEAREST</i> uses whole multiples (2×, 3×…) of the original, rounding down, with no upper limit.
+<i>$NEAREST</i> and <i>$RESTORE</i> use whole multiples (2×, 3×…) of the original, rounding down, with no upper limit.
 Leave empty to use <i>Output size</i>.</small>"
 
     join() { local IFS='|'; echo "$*"; }
     # Only ask for what the command line didn't settle
     fields=() keys=()
     field() { keys+=("$1"); shift; fields+=("$@"); }
-    [[ -n $model ]] || field model --add-combo="Model" --combo-values="$(join "${model_items[@]}")"
-    if [[ -z $width && -z $height ]]; then
+    task_help=""
+    if [[ -z $model ]]; then
+        field task --add-combo="Task" --combo-values="$(join "${task_items[@]}")"
+        field model --add-combo="Model" --combo-values="$(join "${model_items[@]}")"
+        task_help="<small><b>Convert</b> keeps the original size and doesn't use Model, Output size, Custom width, Downsampler or GPU.</small>"
+    fi
+    if [[ -z $width && -z $height && $model != "$CONVERT" ]]; then
         field size --add-combo="Output size" --combo-values="$(join "${size_items[@]}")"
         field custom --add-entry="Custom width in pixels (optional)"
     else
@@ -1131,7 +1158,7 @@ Leave empty to use <i>Output size</i>.</small>"
         quality_label="Quality (higher is better but larger)"; (( still )) && quality_label+=", not used for PNG"
         field quality --add-combo="$quality_label" --combo-values="$(join "${quality_items[@]}")"
     fi
-    if [[ -z $downsampler && $model != "$NEAREST" ]]; then
+    if [[ -z $downsampler ]] && ! no_ai "$model"; then
         downsampler_items=()
         for d in "$last_downsampler" "${DOWNSAMPLERS[@]}"; do
             [[ -n ${DOWNSAMPLER_DESC[$d]:-} && " ${downsampler_items[*]} " != *" $d — "* ]] || continue
@@ -1155,7 +1182,7 @@ Leave empty to use <i>Output size</i>.</small>"
         field temp --add-combo="Temporary files" --combo-values="$(join "${temp_items[@]}")"
     fi
     form=$(zenity --forms --title="Upscale GIF" --width=480 --separator=$'\x1f' \
-        --text="<b>$(basename "$input")</b>\n$about\n$space_note$warn${custom_help:+\n\n$custom_help}" \
+        --text="<b>$(basename "$input")</b>\n$about\n$space_note$warn${task_help:+\n\n$task_help}${custom_help:+\n\n$custom_help}" \
         "${fields[@]}") || exit 0
     IFS=$'\x1f' read -r -a answers <<<"$form"
     declare -A answer=()
@@ -1172,6 +1199,10 @@ Leave empty to use <i>Output size</i>.</small>"
         quality=${answer[quality]%\%}; [[ -n $quality ]] || quality=$last_quality
     fi
 
+    if [[ -n ${answer[task]+set} ]]; then
+        t=${answer[task]:-${task_items[0]}}; [[ $t == Convert* ]] && last_task=convert || last_task=upscale
+        [[ $last_task != convert ]] || model=$CONVERT
+    fi
     [[ -n $model ]] || model=${f_model%% —*}
     [[ -n $model ]] || model=${model_items[0]%% —*}
     [[ -n $format ]] || format=${f_format%% —*}
@@ -1179,7 +1210,7 @@ Leave empty to use <i>Output size</i>.</small>"
         [[ -n $f_gpu ]] || f_gpu=${gpu_items[0]}
         gpu=${f_gpu%% —*}
     fi
-    if [[ -z $width && -z $height ]]; then
+    if [[ -z $width && -z $height && $model != "$CONVERT" ]]; then
         if [[ -n ${f_custom// /} ]]; then
             width=${f_custom// /}
         else
@@ -1192,10 +1223,17 @@ fi
 # --- Validate and work out the final size --------------------------------------------
 format=${format:-$default_format} quality=${quality:-80} downsampler=${downsampler:-lanczos}
 [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )) || quality=80
-[[ -n $model && -n ${MODEL_DIR[$model]:-} ]] || die "unknown model '$model'. Available: ${MODEL_LIST[*]} $NEAREST"
-nearest=0; [[ $model != "$NEAREST" ]] || nearest=1
+[[ -n $model && -n ${MODEL_DIR[$model]:-} ]] || die "unknown model '$model'. Available: ${MODEL_LIST[*]} $NEAREST $RESTORE $CONVERT"
+# nearest: whole multiples with nearest neighbour; restore: pixel art brought back to its own
+# pixels first; convert: no upscaling
+nearest=0 restore=0 convert=0
+case $model in
+    "$NEAREST") nearest=1 ;;
+    "$RESTORE") nearest=1 restore=1 ;;
+    "$CONVERT") convert=1 ;;
+esac
 gpu=${gpu:-${upscayl_gpu:-auto}}
-if (( nearest )); then
+if (( nearest || convert )); then
     scale=1 max_w=0 need=$(space_for 0) gpu_warn=""
 else
     scale=$(model_scale "$model")
@@ -1206,17 +1244,25 @@ choose_temp
 [[ $still == 1 || ! $format =~ ^(png|jpg)$ ]] \
     || die "$format output is for single images, and $(basename "$input") has $count frames (use gif, webp, webm, avif or mp4)"
 encoder "${ENCODER[$format]}" || die "this ffmpeg build can't encode $format (missing ${ENCODER[$format]})"
+pad="" fit="" grid_args=() layer_args=() frame_args=() layer_a=0 layer_b=1 frame_a=0 frame_b=1 base_w=$src_w base_h=$src_h
 if [[ -n $width ]]; then
     [[ $width =~ ^[0-9]+$ ]] && (( width > 0 )) || die "width must be a whole number"
     out_w=$(even "$width"); out_h=$(even $((width * src_h / src_w)))
-else
+elif [[ -n $height ]]; then
     [[ $height =~ ^[0-9]+$ ]] && (( height > 0 )) || die "height must be a whole number"
     out_h=$(even "$height"); out_w=$(even $((height * src_w / src_h)))
+else
+    # Converting keeps the size as shown. MP4 and WebM need even sizes: an odd one gets a
+    # 1-pixel transparent (MP4: black) edge.
+    out_w=$src_w out_h=$src_h fit=$src_w:$src_h
+    if [[ $format =~ ^(mp4|webm)$ ]] && (( out_w % 2 || out_h % 2 )); then
+        pad=",pad=$(even $out_w):$(even $out_h):0:0:black@0"
+        out_w=$(even $out_w) out_h=$(even $out_h)
+    fi
 fi
 (( out_w >= 2 )) || out_w=2
 (( out_h >= 2 )) || out_h=2
-pad="" grid_args=() layer_args=() frame_args=() layer_a=0 layer_b=1 frame_a=0 frame_b=1 base_w=$src_w base_h=$src_h
-if (( nearest && ! sar_fixed )) && have basenc; then
+if (( restore && ! sar_fixed )) && have basenc; then
     # Pixel art that was already enlarged is first brought back to its own pixels: each grid
     # cell becomes one pixel, of the colour most common in the cell's middle (restore_frames)
     read -r gx gy fx fy < <(pixel_grid) || true
@@ -1292,7 +1338,11 @@ if [[ $temp == ram && $temp_where != RAM ]]; then
 fi
 [[ -z $temp ]] || last_temp=$temp
 [[ $temp_where == RAM ]] || (( need <= free )) || die "not enough space in $WORKROOT: $space_note"
-(( nearest || out_w <= max_w )) || echo "Note: ${out_w}px is wider than the model's ${scale}× (${max_w}px); the last step will enlarge."
+if (( convert )); then
+    (( out_w <= src_w )) || echo "Note: converting without upscaling: ${out_w}px is wider than the original, so it's stretched."
+elif (( ! nearest && out_w > max_w )); then
+    echo "Note: ${out_w}px is wider than the model's ${scale}× (${max_w}px); the last step will enlarge."
+fi
 
 output=${output:-${input%.*}_${out_w}x${out_h}.$format}
 [[ $(realpath -m "$output") != "$input" ]] || die "output would overwrite the input"
@@ -1302,15 +1352,19 @@ out_dir=$(dirname -- "$output")
 
 if (( still )); then last_image_format=$format; else last_format=$format; fi
 [[ $format == png ]] || last_quality=$quality
-(( nearest )) || last_downsampler=$downsampler
-{ mkdir -p "$(dirname "$CONF")" && printf 'last_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_temp=%q\nlast_dir=%q\n' \
-    "$model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
+(( nearest || convert )) || last_downsampler=$downsampler
+(( convert )) || last_model=$model
+{ mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_temp=%q\nlast_dir=%q\n' \
+    "$last_task" "$last_model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
 
 echo "Input:  ${about// × /×}"
 q_note=", quality $quality%"; [[ $format != png ]] || q_note=""
 if (( nearest )); then
     [[ $format != webp ]] || q_note=", lossless"
-    echo "Output: ${out_w}×${out_h} $format$q_note, nearest neighbour (${scale}×)"
+    how="nearest neighbour"; (( ! restore )) || how="pixel art restore"
+    echo "Output: ${out_w}×${out_h} $format$q_note, $how (${scale}×)"
+elif (( convert )); then
+    echo "Output: ${out_w}×${out_h} $format$q_note, converted without upscaling"
 else
     echo "Output: ${out_w}×${out_h} $format$q_note, model $model (${scale}×), $downsampler downsampling, GPU $gpu"
 fi
@@ -1335,8 +1389,8 @@ trap cleanup EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 work=$(mktemp -d "$temp_root/upscale-gif.XXXXXX")
 mkdir "$work/frames" "$work/upscaled"
-# Nearest neighbour scales the original frames while encoding
-scaled=$work/upscaled; (( ! nearest )) || scaled=$work/frames
+# Nearest neighbour and converting scale the original frames while encoding
+scaled=$work/upscaled; (( ! nearest && ! convert )) || scaled=$work/frames
 
 # --- Progress -----------------------------------------------------------------------------
 # Upscayl only reports progress per image, so progress comes from counting finished frames.
@@ -1469,7 +1523,7 @@ if (( ${#grid_args[@]} )); then
 fi
 
 # --- Upscale ------------------------------------------------------------------------------
-if (( ! nearest )); then
+if (( ! nearest && ! convert )); then
     say "Upscaling $count frames with $model..."
     gpu_arg=(); [[ $gpu == auto ]] || gpu_arg=(-g "$gpu")
     # Saving the PNGs is the slow part with Upscayl's default of 2 saving threads; one per CPU
@@ -1527,8 +1581,9 @@ webp_last_delay() {   # webp_last_delay FILE TOTAL_MS
 }
 
 say "Encoding $format..."
-resize="scale=${out_w}:${out_h}:flags=$downsampler,setsar=1"
+resize="scale=${fit:-${out_w}:${out_h}}:flags=$downsampler,setsar=1$pad"
 dither=sierra2_4a enc_from=85
+(( ! convert )) || enc_from=3 up_start=$SECONDS
 if (( nearest )); then
     resize="scale=$((base_w * scale)):$((base_h * scale)):flags=neighbor,setsar=1$pad"
     # Pixel art keeps its colours: no dithering in GIFs, and lossless WebP (lossy WebP

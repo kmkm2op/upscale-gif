@@ -7,7 +7,10 @@ and save it as gif, mp4, webm or avif.
 Windows version of upscale-gif. Anything not given on the command line is asked for in a
 settings window. Frames are upscaled by the model (2x/3x/4x), then downsampled to the
 chosen size (-d: lanczos, spline, bicubic or area). Every frame keeps its original timing; audio is kept for mp4/webm.
-The "nearest" model is nearest-neighbour scaling for pixel art (no AI, no GPU needed).
+For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of the size: the "nearest"
+model is plain nearest-neighbour scaling, and "pixel-art-restore" first brings pixel art that
+was already enlarged (or blurred) back to its own pixels. The "none" model converts only: no
+upscaling, the original size unless -Width/-Height is given.
 
 Requirements: Windows PowerShell 5.1 or PowerShell 7, ffmpeg/ffprobe 7+ (8+ for animated
 WebP input) and Upscayl. Both are found automatically; set UPSCAYL_BIN (path to
@@ -80,9 +83,15 @@ $ModelOrder = 'upscayl-standard-4x', 'upscayl-lite-4x', 'digital-art-4x', 'high-
     '4xLSDIRCompactC3', '4xNomos8kSC', '4x_NMKD-Superscale-SP_178000_G', 'remacri-4x',
     'ultrasharp-4x', 'ultramix-balanced-4x', 'uniscale_restore', 'realesrgan-x4plus',
     'RealESRGAN_General_x4_v3', 'realesrgan-x4plus-anime', '4xHFA2k'
-# Not an AI model: plain nearest-neighbour scaling, which keeps pixel art's hard edges
+# Not AI models: plain nearest-neighbour scaling, which keeps pixel art's hard edges, and the
+# same after bringing pixel art that was already enlarged back to its own pixels
 $Nearest = 'nearest'
-$NearestDesc = 'Pixel art: nearest neighbour, sharp square pixels (no AI, no GPU needed)'
+$NearestDesc = 'Pixel art: plain nearest neighbour, sharp square pixels (no AI, no GPU needed)'
+$Restore = 'pixel-art-restore'
+$RestoreDesc = 'Pixel art restore: redraws enlarged or blurry pixel art on its own pixel grid, then nearest neighbour (no AI)'
+# No upscaling at all, only a change of format: the Convert task
+$Convert = 'none'
+function Test-NoAi([string]$m) { return $m -eq $Nearest -or $m -eq $Restore -or $m -eq $Convert }
 # Release packages carry upscayl-bin, ffmpeg and ffprobe in bin\ and the models in models\
 $BundleBin = Join-Path $PSScriptRoot 'bin'
 $FmtDesc = @{
@@ -221,6 +230,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $table.Controls.Add($label, 0, 0); $table.SetColumnSpan($label, 2)
     $row = 1
     $controls = New-Object Collections.Generic.List[object]
+    $taskBox = $null; $taskConvert = -1; $upscaleOnly = New-Object Collections.Generic.List[object]
     foreach ($f in $Fields) {
         $l = New-Object Windows.Forms.Label
         $l.Text = $f.Label; $l.AutoSize = $true; $l.Anchor = 'Left'
@@ -238,6 +248,8 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
             $tip.AutoPopDelay = 20000
             $tip.SetToolTip($l, $f.Tip); $tip.SetToolTip($c, $f.Tip)
         }
+        if ($f.ContainsKey('Convert')) { $taskBox = $c; $taskConvert = $f.Convert }
+        if ($f.UpscaleOnly) { $upscaleOnly.Add($l); $upscaleOnly.Add($c) }
         $table.Controls.Add($l, 0, $row); $table.Controls.Add($c, 1, $row)
         $controls.Add($c); $row++
     }
@@ -249,6 +261,14 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $buttons.Controls.Add($cancel); $buttons.Controls.Add($ok)
     $table.Controls.Add($buttons, 0, $row); $table.SetColumnSpan($buttons, 2)
     $form.Controls.Add($table); $form.AcceptButton = $ok; $form.CancelButton = $cancel
+    if ($taskBox) {
+        $sync = {
+            $conv = $taskBox.SelectedIndex -eq $taskConvert
+            foreach ($u in $upscaleOnly) { $u.Enabled = -not $conv }
+            $ok.Text = if ($conv) { 'Convert' } else { 'Upscale' }
+        }.GetNewClosure()
+        $taskBox.Add_SelectedIndexChanged($sync); & $sync
+    }
     try {
         if ($form.ShowDialog() -ne 'OK') { return $null }
         $answers = New-Object Collections.Generic.List[object]
@@ -1386,7 +1406,8 @@ function Show-Check {
     else { Write-Host 'Upscayl binary: NOT FOUND (install Upscayl or set UPSCAYL_BIN)'; $ok = $false }
     if ($script:Models) { Write-Host "Models folder:  $script:Models"; Write-Host "Models:         $($builtin -join ' ')" }
     else { Write-Host 'Models folder:  NOT FOUND (set UPSCAYL_MODELS)'; $ok = $false }
-    Write-Host "                (also ${Nearest}: nearest neighbour for pixel art, no AI or GPU needed)"
+    Write-Host "                (also, with no AI or GPU needed: ${Nearest}, plain nearest neighbour for pixel art;"
+    Write-Host "                ${Restore}, pixel art restored to its own pixels first; ${Convert}, convert only)"
     if ($script:AppModels) { Write-Host "Upscayl app:    $script:AppModels"; Write-Host "                $($app -join ' ')" }
     $src = if ($env:UPSCAYL_CUSTOM_MODELS) { 'UPSCAYL_CUSTOM_MODELS' } else { 'Upscayl settings' }
     if (-not $script:CustomModels) { Write-Host "Custom models:  none (choose a folder in Upscayl's settings, or set UPSCAYL_CUSTOM_MODELS)" }
@@ -1500,7 +1521,7 @@ function Invoke-Main {
     $settings = Get-UpscaylSettings @('customModelsPath', 'gpuId')
     $script:UpscaylGpu = $settings[1]
     $script:CustomModels = if ($env:UPSCAYL_CUSTOM_MODELS) { $env:UPSCAYL_CUSTOM_MODELS } else { $settings[0] }
-    $script:ModelDir = @{ $Nearest = '-' }
+    $script:ModelDir = @{ $Nearest = '-'; $Restore = '-'; $Convert = '-' }
     $script:ModelList = New-Object Collections.Generic.List[string]
     if ($script:Models) { Add-Models $script:Models }
     if ($script:AppModels) { Add-Models $script:AppModels }
@@ -1523,10 +1544,10 @@ function Invoke-Main {
     }
     if ($gpu -and $gpu -notmatch '^(auto|\d+(,\d+)*)$') { Fail 'GPU must be auto, a number or a list like 0,1 (see -c)' }
     # Check the upscaler and GPU before asking for anything, rather than failing after
-    # extracting the frames. Without them only nearest-neighbour scaling is possible.
+    # extracting the frames. Without them only pixel-art scaling and converting are possible.
     $upscalerError = ''
     $script:GpuList = @()
-    if ($Model -ne $Nearest) {
+    if (-not (Test-NoAi $Model)) {
         $upscalerError = Get-BundleError
         if (-not $upscalerError -and -not $script:Upscayl) {
             $upscalerError = 'Upscayl not found. Install it from upscayl.org, or set UPSCAYL_BIN to the path of upscayl-bin.exe (run with -c for details).'
@@ -1535,9 +1556,9 @@ function Invoke-Main {
         if (-not $upscalerError) { $script:GpuList = @(Get-Gpus); if (-not $script:GpuList) { $upscalerError = $NoGpuHelp } }
     }
     if ($upscalerError) {
-        if ($Model) { Fail "$upscalerError`n(-m $Nearest, nearest neighbour for pixel art, works without it.)" }
-        # The settings window then offers only nearest neighbour, and says why
-        $script:ModelDir = @{ $Nearest = '-' }; $script:ModelList.Clear()
+        if ($Model) { Fail "$upscalerError`n(-m $Nearest or -m $Restore for pixel art, and -m $Convert to convert only, work without it.)" }
+        # The settings window then offers only those, and says why
+        $script:ModelDir = @{ $Nearest = '-'; $Restore = '-'; $Convert = '-' }; $script:ModelList.Clear()
     }
     if ($script:GpuList) { foreach ($g in @($gpu -split ',' | Where-Object { $_ -and $_ -ne 'auto' })) {
         if (-not @($script:GpuList | Where-Object { ($_ -split ' ', 2)[0] -eq $g })) {
@@ -1557,14 +1578,14 @@ function Invoke-Main {
     # Remembered choices from the last run
     $confDir = Join-Path ((Get-AppData)) 'upscale-gif'
     $conf = Join-Path $confDir 'settings.json'
-    $last = @{ model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; dir = [Environment]::GetFolderPath('MyPictures') }
+    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; dir = [Environment]::GetFolderPath('MyPictures') }
     if (Test-Path -LiteralPath $conf) {
         try {
             $saved = Get-Content -LiteralPath $conf -Raw | ConvertFrom-Json
-            foreach ($k in 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
+            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
         } catch { }
     }
-    if (-not $script:ModelDir.Contains($last.model)) {
+    if (-not $script:ModelDir.Contains($last.model) -or $last.model -eq $Convert) {
         $last.model = @(@($ModelOrder | Where-Object { $script:ModelDir.Contains($_) }) + @($script:ModelList))[0]
     }
 
@@ -1692,11 +1713,22 @@ function Invoke-Main {
     if ($formats -notcontains $defaultFormat) { $defaultFormat = $formats[0] }
 
     # --- Settings window (only for what wasn't given on the command line) ---
-    if (-not $model -or -not $format -or (-not $width -and -not $height)) {
+    if (-not $model -or -not $format -or (-not $width -and -not $height -and $model -ne $Convert)) {
+        # Upscale, or only convert to another format at the same size
+        $taskValues = @(); $taskItems = @()
+        foreach ($t in @($last.task, 'upscale', 'convert')) {
+            if ($taskValues -contains $t) { continue }
+            if ($t -eq 'upscale') { $taskItems += 'Upscale - make it bigger with the model below' }
+            elseif ($t -eq 'convert') { $taskItems += 'Convert - change the format only: same size, no AI' }
+            else { continue }
+            $taskValues += $t
+        }
+
         $modelValues = @(); $modelItems = @()
-        foreach ($m in @($last.model) + @($ModelOrder) + @($Nearest) + @($script:ModelList)) {
-            if (-not $m -or -not $script:ModelDir.Contains($m) -or $modelValues -contains $m) { continue }
+        foreach ($m in @($last.model) + @($ModelOrder) + @($Restore, $Nearest) + @($script:ModelList)) {
+            if (-not $m -or -not $script:ModelDir.Contains($m) -or $m -eq $Convert -or $modelValues -contains $m) { continue }
             if ($m -eq $Nearest) { $item = "$m - $NearestDesc" }
+            elseif ($m -eq $Restore) { $item = "$m - $RestoreDesc" }
             elseif ($Desc.Contains($m)) { $item = "$m - $($Desc[$m])" }
             else {
                 $item = $m; if (Test-Custom $m) { $item += ' - Custom model' }
@@ -1743,19 +1775,23 @@ function Invoke-Main {
         $warn = ''
         if ($count -gt 500) { $warn += "`n$count frames: this will take a while. Long videos are better served by a video upscaler such as Video2X." }
         if ($gpuWarn) { $warn += "`n$gpuWarn" }
-        if ($upscalerError) { $warn += "`nOnly nearest-neighbour scaling is available: $upscalerError" }
+        if ($upscalerError) { $warn += "`nNo AI upscaling is available, only pixel-art scaling and converting: $upscalerError" }
         if ($need -gt $free) { $warn += "`nNot enough free space in $workRoot." }
         $customHelp = "Custom width: type a width in pixels, e.g. $(Even ($srcW * 3)), to use instead of Output size. " +
             'Height follows the original aspect ratio, and both are rounded to even numbers. ' +
             "Up to $($srcW * 4) px (4$x the original) stays sharp with 4$x models; beyond a model's scale it's stretched. " +
-            "$Nearest uses whole multiples (2$x, 3$x...) of the original, rounding down, with no upper limit. Leave empty to use Output size."
+            "$Nearest and $Restore use whole multiples (2$x, 3$x...) of the original, rounding down, with no upper limit. Leave empty to use Output size."
         # Only ask for what the command line didn't settle
         $fields = @(); $keys = @()
-        $askSize = -not $width -and -not $height
-        if (-not $model) { $fields += @{ Label = 'Model'; Items = $modelItems }; $keys += 'model' }
+        $askSize = -not $width -and -not $height -and $model -ne $Convert
+        # Convert greys out what only upscaling uses
+        if (-not $model) {
+            $fields += @{ Label = 'Task'; Items = $taskItems; Convert = [array]::IndexOf($taskValues, 'convert') }; $keys += 'task'
+            $fields += @{ Label = 'Model'; Items = $modelItems; UpscaleOnly = $true }; $keys += 'model'
+        }
         if ($askSize) {
-            $fields += @{ Label = 'Output size'; Items = $sizeItems }; $keys += 'size'
-            $fields += @{ Label = 'Custom width in pixels (optional)'; Tip = $customHelp }; $keys += 'custom'
+            $fields += @{ Label = 'Output size'; Items = $sizeItems; UpscaleOnly = $true }; $keys += 'size'
+            $fields += @{ Label = 'Custom width in pixels (optional)'; Tip = $customHelp; UpscaleOnly = $true }; $keys += 'custom'
         }
         if (-not $format) { $fields += @{ Label = 'Format'; Items = $formatItems }; $keys += 'format' }
         $qualityValues = @()
@@ -1765,14 +1801,14 @@ function Invoke-Main {
             $fields += @{ Label = $label; Items = @($qualityValues | ForEach-Object { "$_%" }) }; $keys += 'quality'
         }
         $downsamplerValues = @()
-        if (-not $downsampler -and $model -ne $Nearest) {
+        if (-not $downsampler -and -not (Test-NoAi $model)) {
             foreach ($d in @($last.downsampler) + @($Downsamplers)) {
                 if ($DownsamplerDesc.Contains($d) -and $downsamplerValues -notcontains $d) { $downsamplerValues += $d }
             }
-            $fields += @{ Label = 'Downsampler (for AI models)'
+            $fields += @{ Label = 'Downsampler (for AI models)'; UpscaleOnly = $true
                 Items = @($downsamplerValues | ForEach-Object { "$_ - $($DownsamplerDesc[$_])" }) }; $keys += 'downsampler'
         }
-        if ($gpuItems) { $fields += @{ Label = 'GPU'; Items = $gpuItems }; $keys += 'gpu' }
+        if ($gpuItems) { $fields += @{ Label = 'GPU'; Items = $gpuItems; UpscaleOnly = $true }; $keys += 'gpu' }
         $text = "$name`n$about`n$spaceNote$warn"
         if ($askSize) { $text += "`n`n$customHelp" }
         $result = Show-Settings $text $fields
@@ -1780,6 +1816,10 @@ function Invoke-Main {
         $answer = @{}
         for ($i = 0; $i -lt $keys.Count; $i++) { $answer[$keys[$i]] = $result[$i] }
 
+        if ($keys -contains 'task') {
+            $last.task = $taskValues[$answer.task]
+            if ($last.task -eq 'convert') { $model = $Convert }
+        }
         if (-not $model) { $model = $modelValues[$answer.model] }
         if (-not $format) { $format = $formatValues[$answer.format] }
         if ($gpuItems) { $gpu = $gpuValues[$answer.gpu] }
@@ -1792,10 +1832,14 @@ function Invoke-Main {
     }
 
     # --- Validate and work out the final size ---
-    if (-not $script:ModelDir.Contains($model)) { Fail "unknown model '$model'. Available: $($script:ModelList -join ' ') $Nearest" }
-    $nearestMode = $model -eq $Nearest
+    if (-not $script:ModelDir.Contains($model)) { Fail "unknown model '$model'. Available: $($script:ModelList -join ' ') $Nearest $Restore $Convert" }
+    # nearestMode: whole multiples with nearest neighbour; restoreMode: pixel art brought back
+    # to its own pixels first; convertMode: no upscaling
+    $nearestMode = $model -eq $Nearest -or $model -eq $Restore
+    $restoreMode = $model -eq $Restore
+    $convertMode = $model -eq $Convert
     if (-not $gpu) { $gpu = if ($script:UpscaylGpu) { $script:UpscaylGpu } else { 'auto' } }
-    if ($nearestMode) {
+    if ($nearestMode -or $convertMode) {
         $scale = 1; $maxW = 0; $need = & $spaceFor 0; $gpuWarn = ''
     } else {
         $scale = Get-ModelScale $model
@@ -1811,16 +1855,25 @@ function Invoke-Main {
         Fail "$format output is for single images, and $name has $count frames (use gif, webp, webm, avif or mp4)"
     }
     if (-not $script:Encoders.Contains($Encoder[$format])) { Fail "this ffmpeg build can't encode $format (missing $($Encoder[$format]))" }
+    $pad = ''; $fit = ''
     if ($width) {
         if ($width -notmatch '^\d+$' -or [long]$width -le 0) { Fail 'width must be a whole number' }
         $outW = Even $width; $outH = Even ([math]::Floor([long]$width * $srcH / $srcW))
-    } else {
+    } elseif ($height) {
         if ($height -notmatch '^\d+$' -or [long]$height -le 0) { Fail 'height must be a whole number' }
         $outH = Even $height; $outW = Even ([math]::Floor([long]$height * $srcW / $srcH))
+    } else {
+        # Converting keeps the size as shown. MP4 and WebM need even sizes: an odd one gets a
+        # 1-pixel transparent (MP4: black) edge.
+        $outW = [long]$srcW; $outH = [long]$srcH; $fit = "${srcW}:${srcH}"
+        if ($format -match '^(mp4|webm)$' -and ($outW % 2 -or $outH % 2)) {
+            $pad = ",pad=$(Even $outW):$(Even $outH):0:0:black@0"
+            $outW = Even $outW; $outH = Even $outH
+        }
     }
     $outW = [math]::Max($outW, 2); $outH = [math]::Max($outH, 2)
-    $pad = ''; $grid = $null; $layer = $null; $frameGrid = $null; $frameA = 0; $frameB = 1; $baseW = $srcW; $baseH = $srcH
-    if ($nearestMode -and -not $sarFixed) {
+    $grid = $null; $layer = $null; $frameGrid = $null; $frameA = 0; $frameB = 1; $baseW = $srcW; $baseH = $srcH
+    if ($restoreMode -and -not $sarFixed) {
         # Pixel art that was already enlarged is first brought back to its own pixels: each grid
         # cell becomes one pixel, of the colour most common in the cell's middle
         $grid = Get-PixelGrid $inputFile $vidx $srcW $srcH $workRoot
@@ -1914,7 +1967,11 @@ function Invoke-Main {
         }
     }
     if ($need -gt $free) { Fail "not enough space in ${workRoot}: $spaceNote" }
-    if (-not $nearestMode -and $outW -gt $maxW) { Write-Host "Note: ${outW}px is wider than the model's ${scale}x (${maxW}px); the last step will enlarge." }
+    if ($convertMode) {
+        if ($outW -gt $srcW) { Write-Host "Note: converting without upscaling: ${outW}px is wider than the original, so it's stretched." }
+    } elseif (-not $nearestMode -and $outW -gt $maxW) {
+        Write-Host "Note: ${outW}px is wider than the model's ${scale}x (${maxW}px); the last step will enlarge."
+    }
 
     $outFile = $Output
     if (-not $outFile) {
@@ -1930,8 +1987,9 @@ function Invoke-Main {
         if (-not (Test-Path -LiteralPath $confDir)) { [void](New-Item -ItemType Directory -Path $confDir) }
         if ($still) { $last.imageFormat = $format } else { $last.format = $format }
         if ($format -ne 'png') { $last.quality = $quality }
-        if (-not $nearestMode) { $last.downsampler = $downsampler }
-        @{ model = $model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; dir = (Split-Path $inputFile) } |
+        if (-not $nearestMode -and -not $convertMode) { $last.downsampler = $downsampler }
+        if (-not $convertMode) { $last.model = $model }
+        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; dir = (Split-Path $inputFile) } |
             ConvertTo-Json | Set-Content -LiteralPath $conf -Encoding UTF8
     } catch { }
 
@@ -1939,7 +1997,10 @@ function Invoke-Main {
     $qNote = if ($format -eq 'png') { '' } else { ", quality $q%" }
     if ($nearestMode) {
         if ($format -eq 'webp') { $qNote = ', lossless' }
-        Write-Host "Output: ${outW}x${outH} $format$qNote, nearest neighbour (${scale}x)"
+        $how = if ($restoreMode) { 'pixel art restore' } else { 'nearest neighbour' }
+        Write-Host "Output: ${outW}x${outH} $format$qNote, $how (${scale}x)"
+    } elseif ($convertMode) {
+        Write-Host "Output: ${outW}x${outH} $format$qNote, converted without upscaling"
     } else {
         Write-Host "Output: ${outW}x${outH} $format$qNote, model $model (${scale}x), $downsampler downsampling, GPU $gpu"
     }
@@ -1953,8 +2014,8 @@ function Invoke-Main {
     $work = Join-Path $workRoot ('upscale-gif.' + [IO.Path]::GetRandomFileName().Replace('.', ''))
     $frames = Join-Path $work 'frames'; $upscaled = Join-Path $work 'upscaled'
     [void](New-Item -ItemType Directory -Path $frames, $upscaled)
-    # Nearest neighbour scales the original frames while encoding
-    if ($nearestMode) { $upscaled = $frames }
+    # Nearest neighbour and converting scale the original frames while encoding
+    if ($nearestMode -or $convertMode) { $upscaled = $frames }
     try {
         if ($Dialogs -and $OnWindows) { Open-ProgressWindow $name }
         # --- Extract (lossless PNG, every frame, transparency kept) ---
@@ -2046,7 +2107,7 @@ function Invoke-Main {
         }
 
         # --- Upscale ---
-        if (-not $nearestMode) {
+        if (-not $nearestMode -and -not $convertMode) {
             Write-Host "Upscaling $count frames with $model..."
             $log = Join-Path $work 'upscayl.log'
             $a = @('-i', $frames, '-o', $upscaled, '-m', $script:ModelDir[$model], '-n', $model, '-z', "$scale", '-s', "$scale")
@@ -2086,8 +2147,9 @@ function Invoke-Main {
         $finalDelay = [string][long][math]::Round($durations[$count - 1] * 100, [MidpointRounding]::AwayFromZero)
 
         Write-Host "Encoding $format..."
-        $resize = "scale=${outW}:${outH}:flags=$downsampler,setsar=1"
+        $resize = "scale=$(if ($fit) { $fit } else { "${outW}:${outH}" }):flags=$downsampler,setsar=1$pad"
         $dither = 'sierra2_4a'; $encFrom = 85
+        if ($convertMode) { $encFrom = 3; $script:UpClock = [Diagnostics.Stopwatch]::StartNew() }
         if ($nearestMode) {
             $resize = "scale=$($baseW * $scale):$($baseH * $scale):flags=neighbor,setsar=1$pad"
             # Pixel art keeps its colours: no dithering in GIFs, and lossless WebP (lossy WebP

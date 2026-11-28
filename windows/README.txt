@@ -13,11 +13,15 @@ its transparency and its audio.
 Everything it needs is included: Upscayl's upscaler, 18 AI models and ffmpeg. Four of the
 models (marked in the list) are for non-commercial use only; see THIRD-PARTY-NOTICES.
 
-For pixel art, choose "nearest" in the model list: it scales by whole multiples (2x, 3x...)
-with sharp square pixels, without AI, and works even without a GPU. GIF, WebP (always
-lossless with nearest) and PNG suit pixel art best. Pixel art that was already enlarged
-(even by an uneven factor such as 3.5x) is detected and restored to its original pixels
-first, so uneven pixel sizes and blurred edges don't carry over. A part enlarged by a
+To change the format only (GIF to WebM, a video to GIF...), choose "Convert" as the Task
+at the top of the settings window: it keeps the original size and timing, without AI.
+
+For pixel art, choose "nearest" or "pixel-art-restore" in the model list: they scale by
+whole multiples (2x, 3x...) with sharp square pixels, without AI, and work even without a
+GPU. GIF, WebP (always lossless for pixel art) and PNG suit pixel art best. "nearest" is
+plain nearest neighbour, exactly the input's pixels. "pixel-art-restore" first restores
+pixel art that was already enlarged (even by an uneven factor such as 3.5x) to its original
+pixels, so uneven pixel sizes and blurred edges don't carry over. A part enlarged by a
 different factor, such as a speech bubble's text, is restored on its own pixel grid, and
 the bubble on the grid its outline is drawn on.
 

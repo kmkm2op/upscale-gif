@@ -26,7 +26,7 @@ The output keeps every frame's original timing, its transparency and its audio.
    supported).
 2. Extracts every frame as a lossless RGBA PNG.
 3. Upscales all frames with `upscayl-bin` on the GPU (Vulkan), at the model's own scale
-   (4× for the built-in models). The `nearest` choice for pixel art skips this step.
+   (4× for the built-in models). The pixel-art choices and converting skip this step.
 4. Downsamples to the size you chose (Lanczos by default; see [Downsamplers](#downsamplers)), then reassembles the frames with their
    original durations.
 5. Encodes the result:
@@ -128,7 +128,7 @@ upscale-gif -h     # help
 
 | Option      | Meaning |
 |-------------|---------|
-| `-m model`  | Upscayl model name, e.g. `digital-art-4x` (see `-c` for the list), or `nearest` for pixel art |
+| `-m model`  | Upscayl model name, e.g. `digital-art-4x` (see `-c` for the list); `nearest` or `pixel-art-restore` for [pixel art](#pixel-art-nearest-and-pixel-art-restore); `none` to [convert only](#converting-only-none) |
 | `-w width`  | Output width in pixels; height follows the aspect ratio |
 | `-H height` | Output height in pixels; width follows the aspect ratio |
 | `-f format` | `gif`, `webp`, `mp4`, `webm`, `avif`, and for single images `png`, `jpg`. Can be left out when `-o` ends in one of these |
@@ -142,11 +142,13 @@ Anything you don't give on the command line is asked for:
 
 - No input file: a file picker opens.
 - No model, size or format: a settings window opens. It shows the source size, frame count,
-  duration, fps and the temporary space needed. The size list offers 2×/3×/4× and
+  duration, fps and the temporary space needed. Its first choice, **Task**, is *Upscale* or
+  *Convert* (change the format only, at the same size and without AI; the model and size
+  choices are then not used). The size list offers 2×/3×/4× and
   720p–2160p presets. It also asks for the quality and downsampler, and with more than one
   GPU, which GPU to use.
 
-The last model, format, quality, downsampler and folder you used are saved in
+The last task, model, format, quality, downsampler and folder you used are saved in
 `~/.config/upscale-gif.conf`.
 
 While it runs, a progress bar shows the current step and the time left: in the terminal, or
@@ -161,6 +163,8 @@ upscale-gif                                   # everything from the windows
 upscale-gif -m digital-art-4x -w 1920 -f webm anime.gif
 upscale-gif -m high-fidelity-4x -H 2160 -f mp4 -o out.mp4 clip.mp4
 upscale-gif -m nearest -w 1024 -f webp sprite.gif
+upscale-gif -m pixel-art-restore -w 1400 -f gif enlarged-sprite.gif
+upscale-gif -m none -f webm anime.gif               # convert only, same size
 ```
 
 Sizes follow the picture as it's displayed: rotated phone videos come out upright, and
@@ -211,14 +215,15 @@ chose. The downsampler decides how:
 | `area` | Averages pixels: no halos, softest. Good for big reductions, e.g. 4× down to 1.5× |
 
 It doesn't matter when the chosen size is exactly the model's scale (nothing is resized), and
-it isn't used by `nearest`.
+it isn't used by `nearest` or `pixel-art-restore`.
 
-### Pixel art: `nearest`
+### Pixel art: `nearest` and `pixel-art-restore`
 
 AI models smooth and redraw edges, which spoils pixel art. The `nearest` choice instead
-scales with nearest neighbour: every source pixel becomes a sharp square of the same
-colour. It uses no AI and no GPU, so it is fast and also works when no Vulkan GPU is found
-(the model list then offers only `nearest`).
+scales with plain nearest neighbour: every source pixel becomes a sharp square of the same
+colour, exactly as in the input. `pixel-art-restore` does the same after repairing pixel art
+that was already enlarged (below). Neither uses AI or a GPU, so they are fast and also work
+when no Vulkan GPU is found (the model list then offers only these, and Convert).
 
 - Sizes are whole multiples of the original (2×, 3×, 4×…), rounding the chosen size down,
   with no upper limit. A note shows the size used.
@@ -227,7 +232,7 @@ colour. It uses no AI and no GPU, so it is fast and also works when no Vulkan GP
 - MP4 and WebM need even sizes: an odd one gets a 1-pixel transparent (MP4: black) edge.
 
 **Pixel art that was already enlarged** (screen recordings, GIFs from the web) is detected
-and repaired first. Enlarging by an uneven factor such as 3.5× makes pixels alternate
+and repaired first by `pixel-art-restore`. Enlarging by an uneven factor such as 3.5× makes pixels alternate
 between 3 and 4 wide and blurs their edges into extra colours, and plain nearest neighbour
 would keep those flaws. upscale-gif finds the original pixel grid (any size from 2.2 to 16
 screen pixels) and turns each grid cell back into one pixel: the colour most common in the
@@ -253,6 +258,14 @@ A note shows when this happens, e.g. "pixel art
 that was enlarged 3.49×, with a part such as text at 3.01×", or otherwise "restoring its
 original 88×88 pixels".
 Photos, video and art at its original size are left as they are.
+
+### Converting only: `none`
+
+The **Convert** task in the settings window (`-m none` on the command line) changes the
+format without upscaling: GIF to WebM or MP4, a video to GIF, and so on. It keeps the
+original size (with `-w` or `-H` it resizes with the downsampler instead), each frame's
+timing, transparency where the format has it, and audio for MP4 and WebM. It uses no AI or
+GPU. MP4 and WebM need even sizes: an odd one gets a 1-pixel transparent (MP4: black) edge.
 
 ## Finding Upscayl
 
