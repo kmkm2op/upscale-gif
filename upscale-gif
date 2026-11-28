@@ -529,12 +529,17 @@ GRID_AWK='
             cnt[cx[x], c]++; if (learn) n[c]++ } }
     # Keeps cell k of this row steady from frame to frame. GIFs re-quantised frame by frame
     # scatter the same colour over shades up to about 60 apart (the sum of the RGB
-    # differences), which can tip a near tie in the middle of a cell either way. So when its
-    # middle looks like one it had before, it keeps the colour picked then: each pixel within
-    # 60 of it, and the average colour within 18 (noise scatters pixels but hardly moves the
-    # average; a real change, a fade too, moves it). Of its last 16 looks, the closest counts.
-    function steady1(k,   s, n, i, j, m, d, e, b, bd, u, v, t, z, dd) {
+    # differences), which can tip a near tie in the middle of a cell either way, or move a
+    # whole area to a slightly different shade from one pose to the next. So when its middle
+    # looks like one it had before (each pixel within 60 of it), it keeps the colour picked
+    # then if the average colour moved 18 or less (noise scatters pixels but hardly moves the
+    # average; a real change, a fade too, moves it), or, in a cell that shows noise, 30 or
+    # less with the new pick within 36 of the old colour (a slightly different shade, where a
+    # shadow or a real change moves colours further). Its last 16 looks are tried, the one
+    # used most recently first, so that the poses of an animation agree.
+    function steady1(k,   s, n, i, j, m, e, b, u, t, z, dd, c) {
         s = MS[k]; n = SN[row, k]; b = 0
+        if (!((row, k) in NZ) && (n == 0 || s != SL[row, k, n]) && noisy(s)) NZ[row, k] = 1
         for (i = n; i >= 1 && i > n - 16; i--) {
             m = SL[row, k, i]; if (m == s) { b = i; break }
             if (length(m) != length(s)) continue
@@ -545,10 +550,21 @@ GRID_AWK='
                 if (t > 60) e = -1 }
             if (e < 0) continue
             for (z = 0; z < 6; z += 2) e += dd[z] < 0 ? -dd[z] : dd[z]
-            e = e * 8 / length(s); if (e <= 18 && (!b || e < bd)) { b = i; bd = e } }
-        if (b) best[k] = SC[row, k, b]
+            e = e * 8 / length(s)
+            if (e <= 18 || (e <= 30 && ((row, k) in NZ) && dist(SC[row, k, i], best[k]) <= 36)) { b = i; break } }
+        if (b) {
+            # (moved to the front: used most recently)
+            best[k] = c = SC[row, k, b]; m = SL[row, k, b]
+            for (i = b; i < n; i++) { SL[row, k, i] = SL[row, k, i + 1]; SC[row, k, i] = SC[row, k, i + 1] }
+            SL[row, k, n] = m; SC[row, k, n] = c }
         else if (best[k] != "") { SN[row, k] = ++n; SL[row, k, n] = s; SC[row, k, n] = best[k]; delete SL[row, k, n - 16]; delete SC[row, k, n - 16] }
         delete MS[k] }
+    # Does look s show noise: two different shades within 30 of each other in it?
+    function noisy(s,   i, j, a, b) {
+        for (i = 1; i < length(s); i += 8) for (j = i + 8; j < length(s); j += 8) {
+            a = substr(s, i, 8); b = substr(s, j, 8)
+            if (a != b && substr(a, 7, 2) == substr(b, 7, 2) && dist(substr(a, 1, 6), substr(b, 1, 6)) <= 30) return 1 }
+        return 0 }
     # The colours of row y of the current frame, in RP[y, x]
     function rowpx(y,   a, x, c) {
         if (y in done) return

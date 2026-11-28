@@ -613,22 +613,28 @@ public class UpscaleGifGridRestore {
     }
     // Keeps a cell steady from frame to frame. GIFs re-quantised frame by frame scatter the
     // same colour over shades up to about 60 apart (the sum of the RGB differences), which can
-    // tip a near tie in the middle of a cell either way. So when its middle (the pixels as
-    // read, s) looks like one it had before, it keeps the colour picked then: each pixel within
-    // 60 of it, and the average colour within 18 (noise scatters pixels but hardly moves the
-    // average; a real change, a fade too, moves it). Of its last 16 looks, the closest counts.
+    // tip a near tie in the middle of a cell either way, or move a whole area to a slightly
+    // different shade from one pose to the next. So when its middle (the pixels as read, s)
+    // looks like one it had before (each pixel within 60 of it), it keeps the colour picked
+    // then if the average colour moved 18 or less (noise scatters pixels but hardly moves the
+    // average; a real change, a fade too, moves it), or, in a cell that shows noise, 30 or
+    // less with the new pick within 36 of the old colour (a slightly different shade, where a
+    // shadow or a real change moves colours further). Its last 16 looks are tried, the one
+    // used most recently first, so that the poses of an animation agree.
     System.Collections.Generic.List<uint[]>[] looks;
     System.Collections.Generic.List<uint>[] lookCols;
+    bool[] noisyCell;
     uint Steady(int cell, uint[] s, uint best, bool any) {
         if (looks == null) {
             looks = new System.Collections.Generic.List<uint[]>[bw * bh]; lookCols = new System.Collections.Generic.List<uint>[bw * bh];
+            noisyCell = new bool[bw * bh];
             for (int i = 0; i < bw * bh; i++) { looks[i] = new System.Collections.Generic.List<uint[]>(); lookCols[i] = new System.Collections.Generic.List<uint>(); }
         }
-        var L = looks[cell]; int b = -1; double bd = 0;
+        var L = looks[cell]; var C = lookCols[cell]; int b = -1;
+        if (!noisyCell[cell] && (L.Count == 0 || !Same(s, L[L.Count - 1])) && Noisy(s)) noisyCell[cell] = true;
         for (int i = L.Count - 1; i >= 0; i--) {
             uint[] m = L[i]; if (m.Length != s.Length) continue;
-            bool same = true; for (int j = 0; j < s.Length && same; j++) same = m[j] == s[j];
-            if (same) { b = i; break; }
+            if (Same(m, s)) { b = i; break; }
             int d0 = 0, d1 = 0, d2 = 0; bool ok = true;
             for (int j = 0; j < s.Length && ok; j++) {
                 if ((m[j] & 255) != (s[j] & 255)) { ok = false; break; }
@@ -638,14 +644,30 @@ public class UpscaleGifGridRestore {
             }
             if (!ok) continue;
             double e = (double)(Math.Abs(d0) + Math.Abs(d1) + Math.Abs(d2)) / s.Length;
-            if (e <= 18 && (b < 0 || e < bd)) { b = i; bd = e; }
+            if (e <= 18 || (e <= 30 && noisyCell[cell] && Dist(C[i], best) <= 36)) { b = i; break; }
         }
-        if (b >= 0) return lookCols[cell][b];
+        if (b >= 0) {
+            // (moved to the front: used most recently)
+            uint[] m = L[b]; uint c = C[b];
+            L.RemoveAt(b); C.RemoveAt(b); L.Add(m); C.Add(c);
+            return c;
+        }
         if (any && s.Length > 0) {
-            L.Add(s); lookCols[cell].Add(best);
-            if (L.Count > 16) { L.RemoveAt(0); lookCols[cell].RemoveAt(0); }
+            L.Add(s); C.Add(best);
+            if (L.Count > 16) { L.RemoveAt(0); C.RemoveAt(0); }
         }
         return best;
+    }
+    static bool Same(uint[] a, uint[] b) {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+    // Does look s show noise: two different shades within 30 of each other in it?
+    static bool Noisy(uint[] s) {
+        for (int i = 0; i < s.Length; i++) for (int j = i + 1; j < s.Length; j++)
+            if (s[i] != s[j] && (s[i] & 255) == (s[j] & 255) && Dist(s[i], s[j]) <= 30) return true;
+        return false;
     }
     int Near(System.Collections.Generic.HashSet<int> S, int r, int c) {
         int m = 0;

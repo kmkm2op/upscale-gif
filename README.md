@@ -242,9 +242,12 @@ the real colour; the result only uses colours from the original. It then scales 
 restored picture by a whole number, so every pixel comes out the same size.
 In animations, each cell also stays steady from frame to frame: GIFs that were re-quantised
 frame by frame scatter the same colour over slightly different shades, which could tip a
-cell that is nearly a tie between two colours either way and make it flicker. A cell whose
-pixels only changed that way (each within 60 of how it looked before, and its average
-colour within 18) keeps the colour it had then; real changes, fades included, still show.
+cell that is nearly a tie between two colours either way, or move a whole area to a
+slightly different shade from one pose to the next, and make it flicker. A cell whose
+pixels only changed that way keeps the colour it had: each pixel within 60 of how it looked
+before and its average colour within 18, or, where the cell shows that kind of noise, its
+average within 30 and the new colour within 36 of the old one. Real changes, such as fades
+and shadows, move colours further and still show, and clean pixel art is not affected.
 
 Some animations add a part on a grid of its own, such as a speech bubble whose text was
 enlarged 3× while the sprites were enlarged 3.5×. upscale-gif finds the cells the main
