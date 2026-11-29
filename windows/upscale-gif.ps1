@@ -706,19 +706,23 @@ public class UpscaleGifGridRestore {
     // then if the average colour moved 18 or less (noise scatters pixels but hardly moves the
     // average; a real change, a fade too, moves it), or, in a cell that shows noise, 30 or
     // less with the new pick within 36 of the old colour (a slightly different shade, where a
-    // shadow or a real change moves colours further). Its last 16 looks are tried, the one
+    // shadow or a real change moves colours further), if the old colour was picked for the cell
+    // in at least two frames (not a passing pick, such as one in a fade). Its last 16 looks are tried, the one
     // used most recently first, so that the poses of an animation agree. A middle that is all
     // one colour (as learned) holds only a near shade of it (within 30), else takes it.
     System.Collections.Generic.List<uint[]>[] looks;
     System.Collections.Generic.List<uint>[] lookCols;
     bool[] noisyCell;
+    // How often each colour was picked for each cell (PC in the awk version)
+    System.Collections.Generic.Dictionary<uint, int>[] picks;
     uint Steady(int cell, uint[] s, uint best, bool any, bool single) {
         if (looks == null) {
             looks = new System.Collections.Generic.List<uint[]>[bw * bh]; lookCols = new System.Collections.Generic.List<uint>[bw * bh];
-            noisyCell = new bool[bw * bh];
-            for (int i = 0; i < bw * bh; i++) { looks[i] = new System.Collections.Generic.List<uint[]>(); lookCols[i] = new System.Collections.Generic.List<uint>(); }
+            noisyCell = new bool[bw * bh]; picks = new System.Collections.Generic.Dictionary<uint, int>[bw * bh];
+            for (int i = 0; i < bw * bh; i++) { looks[i] = new System.Collections.Generic.List<uint[]>(); lookCols[i] = new System.Collections.Generic.List<uint>(); picks[i] = new System.Collections.Generic.Dictionary<uint, int>(); }
         }
-        var L = looks[cell]; var C = lookCols[cell]; int b = -1;
+        var L = looks[cell]; var C = lookCols[cell]; var PC = picks[cell]; int b = -1;
+        if (any) { int pc; PC.TryGetValue(best, out pc); PC[best] = pc + 1; }
         if (!noisyCell[cell] && (L.Count == 0 || !Same(s, L[L.Count - 1])) && Noisy(s)) noisyCell[cell] = true;
         for (int i = L.Count - 1; i >= 0; i--) {
             uint[] m = L[i]; if (m.Length != s.Length) continue;
@@ -732,7 +736,8 @@ public class UpscaleGifGridRestore {
             }
             if (!ok) continue;
             double e = (double)(Math.Abs(d0) + Math.Abs(d1) + Math.Abs(d2)) / s.Length;
-            if (e <= 18 || (e <= 30 && noisyCell[cell] && Dist(C[i], best) <= 36)) { b = i; break; }
+            int held; PC.TryGetValue(C[i], out held);
+            if (e <= 18 || (e <= 30 && noisyCell[cell] && held >= 2 && Dist(C[i], best) <= 36)) { b = i; break; }
         }
         // (a middle all of one colour, more than 30 from the colour held, is no near tie: it
         // keeps that colour, which with its look replaces those of the look it matched, such

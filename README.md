@@ -258,7 +258,9 @@ average within 30 and the new colour within 36 of the old one. Real changes, suc
 and shadows, move colours further and still show, and clean pixel art is not affected.
 A cell whose middle is all one colour keeps an earlier colour only if it is a near shade of
 it (within 30); otherwise it takes its own colour, so a stray pick (such as one from the first
-frame of a fade-in) can't stay for the rest of the animation.
+frame of a fade-in) can't stay for the rest of the animation. The looser match (average
+within 30) also needs the colour held to have been the cell's own pick in at least two
+frames, so a passing pick can't come back later, such as when a cloud's shadow passes.
 
 Some animations add a part on a grid of its own, such as a speech bubble whose text was
 enlarged 3× while the sprites were enlarged 3.5×. upscale-gif finds the cells the main
