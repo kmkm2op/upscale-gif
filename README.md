@@ -256,6 +256,9 @@ pixels only changed that way keeps the colour it had: each pixel within 60 of ho
 before and its average colour within 18, or, where the cell shows that kind of noise, its
 average within 30 and the new colour within 36 of the old one. Real changes, such as fades
 and shadows, move colours further and still show, and clean pixel art is not affected.
+A cell whose middle is all one colour keeps an earlier colour only if it is a near shade of
+it (within 30); otherwise it takes its own colour, so a stray pick (such as one from the first
+frame of a fade-in) can't stay for the rest of the animation.
 
 Some animations add a part on a grid of its own, such as a speech bubble whose text was
 enlarged 3× while the sprites were enlarged 3.5×. upscale-gif finds the cells the main

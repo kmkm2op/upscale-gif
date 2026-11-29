@@ -603,7 +603,7 @@ public class UpscaleGifGridRestore {
             }
             for (int k = 0; k < bw; k++) {
                 bool any; uint best = Pick(cnt[k], out any);
-                if (steady) { best = Group(cnt[k], best); best = Thin(r, k, cnt[k], best); best = Steady(r * bw + k, look[k].ToArray(), best, any); look[k].Clear(); }
+                if (steady) { best = Group(cnt[k], best); best = Thin(r, k, cnt[k], best); best = Steady(r * bw + k, look[k].ToArray(), best, any, cnt[k].Count < 2); look[k].Clear(); }
                 int all = 0, far = 0;
                 foreach (var e in cnt[k]) { all += e.Value; if (Dist(e.Key, best) > 60) far += e.Value; }
                 B[r * bw + k] = best; bad[r * bw + k] = all > 0 && (double)far / all >= 0.25;
@@ -707,11 +707,12 @@ public class UpscaleGifGridRestore {
     // average; a real change, a fade too, moves it), or, in a cell that shows noise, 30 or
     // less with the new pick within 36 of the old colour (a slightly different shade, where a
     // shadow or a real change moves colours further). Its last 16 looks are tried, the one
-    // used most recently first, so that the poses of an animation agree.
+    // used most recently first, so that the poses of an animation agree. A middle that is all
+    // one colour (as learned) holds only a near shade of it (within 30), else takes it.
     System.Collections.Generic.List<uint[]>[] looks;
     System.Collections.Generic.List<uint>[] lookCols;
     bool[] noisyCell;
-    uint Steady(int cell, uint[] s, uint best, bool any) {
+    uint Steady(int cell, uint[] s, uint best, bool any, bool single) {
         if (looks == null) {
             looks = new System.Collections.Generic.List<uint[]>[bw * bh]; lookCols = new System.Collections.Generic.List<uint>[bw * bh];
             noisyCell = new bool[bw * bh];
@@ -733,6 +734,10 @@ public class UpscaleGifGridRestore {
             double e = (double)(Math.Abs(d0) + Math.Abs(d1) + Math.Abs(d2)) / s.Length;
             if (e <= 18 || (e <= 30 && noisyCell[cell] && Dist(C[i], best) <= 36)) { b = i; break; }
         }
+        // (a middle all of one colour, more than 30 from the colour held, is no near tie: it
+        // keeps that colour, which with its look replaces those of the look it matched, such
+        // as a stray pick in a fade)
+        if (b >= 0 && single && Dist(C[b], best) > 30) { L[b] = s; C[b] = best; }
         if (b >= 0) {
             // (moved to the front: used most recently)
             uint[] m = L[b]; uint c = C[b];

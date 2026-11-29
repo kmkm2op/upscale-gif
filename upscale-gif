@@ -605,7 +605,8 @@ GRID_AWK='
     # average; a real change, a fade too, moves it), or, in a cell that shows noise, 30 or
     # less with the new pick within 36 of the old colour (a slightly different shade, where a
     # shadow or a real change moves colours further). Its last 16 looks are tried, the one
-    # used most recently first, so that the poses of an animation agree.
+    # used most recently first, so that the poses of an animation agree. A middle that is all
+    # one colour (as learned) holds only a near shade of it (within 30), else takes it.
     function steady1(k,   s, n, i, j, m, e, b, u, t, z, dd, c) {
         s = MS[k]; n = SN[row, k]; b = 0
         if (!((row, k) in NZ) && (n == 0 || s != SL[row, k, n]) && noisy(s)) NZ[row, k] = 1
@@ -621,6 +622,10 @@ GRID_AWK='
             for (z = 0; z < 6; z += 2) e += dd[z] < 0 ? -dd[z] : dd[z]
             e = e * 8 / length(s)
             if (e <= 18 || (e <= 30 && ((row, k) in NZ) && dist(SC[row, k, i], best[k]) <= 36)) { b = i; break } }
+        # (a middle all of one colour, more than 30 from the colour held, is no near tie: it
+        # keeps that colour, which with its look replaces those of the look it matched, such
+        # as a stray pick in a fade)
+        if (b && MCN[k] < 2 && dist(SC[row, k, b], best[k]) > 30) { SL[row, k, b] = s; SC[row, k, b] = best[k] }
         if (b) {
             # (moved to the front: used most recently)
             best[k] = c = SC[row, k, b]; m = SL[row, k, b]
