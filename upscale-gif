@@ -299,9 +299,15 @@ add_models() {
 [[ -n $APP_MODELS ]] && add_models "$APP_MODELS"
 [[ -n $CUSTOM_MODELS && -d $CUSTOM_MODELS ]] && add_models "$CUSTOM_MODELS"
 is_custom() { [[ -n $CUSTOM_MODELS && ${MODEL_DIR[$1]:-} == "$CUSTOM_MODELS" && -z ${DESC[$1]:-} ]]; }
-# Same rule as Upscayl: names with x2/2x or x3/3x are 2x/3x models, everything else 4x
+# The scale upscayl-bin runs a model at: the first of x1/1x, x2/2x, x3/3x, x4/4x, x8/8x and
+# x16/16x in its name, as written (so "x16" counts as x1, as there). Only for a name with
+# none does it use -z: then the same in any case, else 4x.
 model_scale() {
-    case ${1,,} in *x2* | *2x*) echo 2 ;; *x3* | *3x*) echo 3 ;; *) echo 4 ;; esac
+    local n s
+    for n in "$1" "${1,,}"; do
+        for s in 1 2 3 4 8 16; do [[ $n != *x$s* && $n != *${s}x* ]] || { echo "$s"; return; }; done
+    done
+    echo 4
 }
 
 # GPUs as upscayl-bin numbers them ("id name" per line): it lists them before failing
@@ -1124,7 +1130,10 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
             item="$m — ${DESC[$m]}"
         else
             item=$m; is_custom "$m" && item+=" — Custom model"
-            (( $(model_scale "$m") == 4 )) || item+="${item/*—*/,}${item/*—*/ —} $(model_scale "$m")×"
+            if (( $(model_scale "$m") != 4 )); then
+                if [[ $item == *—* ]]; then item+=", "; else item+=" — "; fi
+                item+="$(model_scale "$m")×"
+            fi
         fi
         [[ " ${model_items[*]} " == *" $item "* ]] || model_items+=("$item")
     done
@@ -1137,6 +1146,8 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
         (( target > src_h && target < max_h )) || continue
         size_items+=("$(even $((src_w * target / src_h))) × $target  (fits ${target}p)")
     done
+    # (for 1x models, which clean up without enlarging)
+    size_items+=("$(even "$src_w") × $(even "$src_h")  (1×, original size)")
 
     format_items=()
     for f in "$default_format" "${formats[@]}"; do
@@ -1386,6 +1397,7 @@ if (( convert )); then
 elif (( ! nearest && out_w > max_w )); then
     echo "Note: ${out_w}px is wider than the model's ${scale}× (${max_w}px); the last step will enlarge."
 fi
+(( nearest || convert || scale <= 4 )) || echo "Note: Upscayl keeps transparency only with models up to 4×; with this ${scale}× model, transparent areas become black."
 
 output=${output:-${input%.*}_${out_w}x${out_h}.$format}
 [[ $(realpath -m "$output") != "$input" ]] || die "output would overwrite the input"
@@ -1519,6 +1531,11 @@ if [[ -n $aidx ]]; then
     extract=(-filter_complex "[0:$vidx][0:$aidx]alphamerge,format=rgba")
 else
     extract=(-map "0:$vidx" -pix_fmt rgba)
+fi
+# upscayl-bin keeps transparency only up to 4x: with an 8x model the result would be fully
+# transparent, so such models get the frames without it (transparent areas black)
+if (( ! nearest && ! convert && scale > 4 )); then
+    extract=(-filter_complex "[0:$vidx]${aidx:+[0:$aidx]alphamerge,}format=rgba,premultiply=inplace=1,format=rgb24")
 fi
 watch 0 3 "Reading frame %d of %d" count_extracted - - -- \
     ffmpeg -nostdin -v error -i "$input" "${extract[@]}" -fps_mode passthrough "$work/frames/%06d.png" \

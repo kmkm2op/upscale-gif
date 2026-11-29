@@ -144,8 +144,8 @@ Anything you don't give on the command line is asked for:
 - No model, size or format: a settings window opens. It shows the source size, frame count,
   duration, fps and the temporary space needed. Its first choice, **Task**, is *Upscale* or
   *Convert* (change the format only, at the same size and without AI; the model and size
-  choices are then not used). The size list offers 2×/3×/4× and
-  720p–2160p presets. It also asks for the quality and downsampler, and with more than one
+  choices are then not used). The size list offers 2×/3×/4×,
+  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, and with more than one
   GPU, which GPU to use.
 
 The last task, model, format, quality, downsampler and folder you used are saved in
@@ -204,7 +204,7 @@ Models in the custom models folder set in the Upscayl app (below) are added to t
 
 ### Downsamplers
 
-AI models upscale by a fixed 2×, 3× or 4×, so their result is then resized to the size you
+AI models upscale by a fixed scale (usually 4×), so their result is then resized to the size you
 chose. The downsampler decides how:
 
 | Downsampler | Result |
@@ -305,8 +305,19 @@ The script uses the custom models folder chosen in Upscayl itself
 from [upscayl/custom-models](https://github.com/upscayl/custom-models); each one is a
 `.param` + `.bin` pair. To use a different folder, set `UPSCAYL_CUSTOM_MODELS`.
 
-As in Upscayl, the model's scale comes from its name: names containing `x2`/`2x` are 2×,
-`x3`/`3x` are 3×, and all others are 4×.
+As in Upscayl, the model's scale comes from its name, with the same rule as its upscaler:
+the first of `x1`/`1x`, `x2`/`2x`, `x3`/`3x`, `x4`/`4x` and `x8`/`8x` found in the name
+(otherwise 4×).
+
+**1× models** clean up a picture without enlarging it, e.g. removing dust, grain or JPEG
+artifacts. Choose **1× (original size)** in the size list, or use one first and then
+upscale its result with another model. Many are on [OpenModelDB](https://openmodeldb.info)
+as PyTorch files; Upscayl needs them converted to NCNN (`.param` + `.bin`), e.g. with
+[chaiNNer](https://github.com/chaiNNer-org/chaiNNer). They can't fix large stains or tears,
+which need inpainting.
+
+**8× models** work too, but Upscayl's upscaler keeps transparency only with models up to
+4×, so with them transparent areas become black.
 
 Upscayl keeps its settings in its Chromium storage (`~/.config/Upscayl/Local Storage`,
 or the Flatpak/Snap equivalent). The script reads them with python3 and never writes to

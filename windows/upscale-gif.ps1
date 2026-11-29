@@ -5,7 +5,7 @@ and save it as gif, mp4, webm or avif.
 
 .DESCRIPTION
 Windows version of upscale-gif. Anything not given on the command line is asked for in a
-settings window. Frames are upscaled by the model (2x/3x/4x), then downsampled to the
+settings window. Frames are upscaled by the model (at its own scale), then downsampled to the
 chosen size (-d: lanczos, spline, bicubic or area). Every frame keeps its original timing; audio is kept for mp4/webm.
 For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of the size: the "nearest"
 model is plain nearest-neighbour scaling, and "pixel-art-restore" first brings pixel art that
@@ -1389,10 +1389,13 @@ function Get-UpscaylSettings([string[]]$Names) {
 
 # --- Models and GPUs -------------------------------------------------------------------
 # Same rule as Upscayl: names with x2/2x or x3/3x are 2x/3x models, everything else 4x
+# The scale upscayl-bin runs a model at: the first of x1/1x, x2/2x, x3/3x, x4/4x, x8/8x and
+# x16/16x in its name, as written (so "x16" counts as x1, as there). Only for a name with
+# none does it use -z: then the same in any case, else 4x.
 function Get-ModelScale([string]$Name) {
-    $n = $Name.ToLowerInvariant()
-    if ($n -match 'x2|2x') { return 2 }
-    if ($n -match 'x3|3x') { return 3 }
+    foreach ($n in $Name, $Name.ToLowerInvariant()) {
+        foreach ($s in 1, 2, 3, 4, 8, 16) { if ($n.Contains("x$s") -or $n.Contains("${s}x")) { return $s } }
+    }
     return 4
 }
 function Add-Models([string]$Dir) {
@@ -1808,6 +1811,8 @@ function Invoke-Main {
             $w = Even ([math]::Floor($srcW * $target / $srcH))
             $sizeValues += $w; $sizeItems += "$w $x $target  (fits ${target}p)"
         }
+        # (for 1x models, which clean up without enlarging)
+        $sizeValues += (Even $srcW); $sizeItems += "$(Even $srcW) $x $(Even $srcH)  (1$x, original size)"
 
         $formatValues = @(); $formatItems = @()
         foreach ($f in @($defaultFormat) + @($formats)) {
@@ -2034,6 +2039,9 @@ function Invoke-Main {
     } elseif (-not $nearestMode -and $outW -gt $maxW) {
         Write-Host "Note: ${outW}px is wider than the model's ${scale}x (${maxW}px); the last step will enlarge."
     }
+    if (-not $nearestMode -and -not $convertMode -and $scale -gt 4) {
+        Write-Host "Note: Upscayl keeps transparency only with models up to 4x; with this ${scale}x model, transparent areas become black."
+    }
 
     $outFile = $Output
     if (-not $outFile) {
@@ -2087,6 +2095,12 @@ function Invoke-Main {
             $a = @('-nostdin', '-v', 'error', '-i', $inputFile, '-filter_complex', "[0:$vidx][0:$aidx]alphamerge,format=rgba", '-fps_mode', 'passthrough', $pattern)
         } else {
             $a = @('-nostdin', '-v', 'error', '-i', $inputFile, '-map', "0:$vidx", '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', $pattern)
+        }
+        # upscayl-bin keeps transparency only up to 4x: with an 8x model the result would be
+        # fully transparent, so such models get the frames without it (transparent areas black)
+        if (-not $nearestMode -and -not $convertMode -and $scale -gt 4) {
+            $merge = if ($null -ne $aidx) { "[0:$aidx]alphamerge," } else { '' }
+            $a = @('-nostdin', '-v', 'error', '-i', $inputFile, '-filter_complex', "[0:$vidx]${merge}format=rgba,premultiply=inplace=1,format=rgb24", '-fps_mode', 'passthrough', $pattern)
         }
         $w = New-Watch 0 3 'Reading frame {0} of {1}' $count -Dir $frames
         if ((Invoke-Tool $script:FFmpeg $a -Watch $w).Code -ne 0) { Fail 'ffmpeg could not read the frames' }
