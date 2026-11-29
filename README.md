@@ -238,7 +238,10 @@ would keep those flaws. upscale-gif finds the original pixel grid (any size from
 screen pixels) and turns each grid cell back into one pixel: the colour most common in the
 cell's middle, away from its blurred edges. Nearly identical shades (a total RGB difference
 of 18 or less, typical of compression noise) count as one colour, so noise can't outvote
-the real colour; the result only uses colours from the original. It then scales that
+the real colour; the result only uses colours from the original. When choosing a cell's
+colour, shades within 30 of each other also vote together (a tie goes to the colour more
+common in the whole animation), so a colour split into two shades by noise or a tint, such
+as black under a shadow, still beats a blend beside it. It then scales that
 restored picture by a whole number, so every pixel comes out the same size.
 A line thinner than a cell, such as an outline in a part that was blurred, can come out
 as one pixel of its colour with blends of it and the colours beside it on both sides; those

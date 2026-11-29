@@ -603,7 +603,7 @@ public class UpscaleGifGridRestore {
             }
             for (int k = 0; k < bw; k++) {
                 bool any; uint best = Pick(cnt[k], out any);
-                if (steady) { best = Thin(r, k, cnt[k], best); best = Steady(r * bw + k, look[k].ToArray(), best, any); look[k].Clear(); }
+                if (steady) { best = Group(cnt[k], best); best = Thin(r, k, cnt[k], best); best = Steady(r * bw + k, look[k].ToArray(), best, any); look[k].Clear(); }
                 int all = 0, far = 0;
                 foreach (var e in cnt[k]) { all += e.Value; if (Dist(e.Key, best) > 60) far += e.Value; }
                 B[r * bw + k] = best; bad[r * bw + k] = all > 0 && (double)far / all >= 0.25;
@@ -611,14 +611,27 @@ public class UpscaleGifGridRestore {
             }
         }
     }
+    // Shades within 30 of each other vote together: noise can split one colour into two shades
+    // (or tint it, under a shadow) and let a colour with fewer pixels win. Ties go as in
+    // Better: to the colour more common overall.
+    uint Group(System.Collections.Generic.Dictionary<uint, int> cnt, uint best) {
+        if (cnt.Count < 2) return best;
+        bool any = false; uint bc = 0; int bg = 0;
+        foreach (var c in cnt.Keys) {
+            int g = 0; foreach (var e in cnt) if (NearC(e.Key, c)) g += e.Value;
+            if (!any || Better(c, g, bc, bg)) { any = true; bc = c; bg = g; }
+        }
+        return bc;
+    }
     // A thin line, blurred: in a source that was blurred, a line narrower than a cell (such as
     // an outline) can come out as one pixel of its colour with blends of it and the colours
     // beside it on both sides, which then outnumber it in the middle of the cell. So when the
     // colour most common there (wc) is such a blend, of a colour a in the middle and a colour
     // b just around the cell, and the cell has pixels of a with blends of a and b on both
     // sides (across or down), the blends count as a; a then becomes the colour of the cell if
-    // it has more of them than the blend had. a must make up a quarter of the middle (with its
-    // near shades), so that a speck of noise is no line. (Of several, the a with most.)
+    // it has more of them than the blend had (with its near shades). a must make up a quarter
+    // of the middle (with its near shades), so that a speck of noise is no line. (Of several,
+    // the a with most.)
     uint Thin(int r, int k, System.Collections.Generic.Dictionary<uint, int> cnt, uint wc) {
         if (cnt.Count < 2) return wc;
         int n = 0; foreach (var e in cnt) n += e.Value;
@@ -640,7 +653,7 @@ public class UpscaleGifGridRestore {
                 int va = 0; foreach (var e in cnt) if (NearC(e.Key, a) || BlendC(e.Key, a, b)) va += e.Value;
                 if (va > bv) bv = va;
             }
-            if (bv > cnt[wc] && (!found || Better(a, bv, ba, bb))) { found = true; ba = a; bb = bv; }
+            if (bv > na[wc] && (!found || Better(a, bv, ba, bb))) { found = true; ba = a; bb = bv; }
         }
         return found ? ba : wc;
     }

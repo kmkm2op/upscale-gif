@@ -518,7 +518,7 @@ GRID_AWK='
         if (steady) {
             split("", MCN); split("", MCC)
             for (key in cnt) { split(key, a, SUBSEP); MCC[a[1], ++MCN[a[1]]] = a[2] }
-            for (k = 0; k < bw; k++) { thin(k); steady1(k) } }
+            for (k = 0; k < bw; k++) { group(k); thin(k); steady1(k) } }
         if (learn || ov) {
             for (key in cnt) { split(key, a, SUBSEP); n[a[1]] += cnt[key]; if (dist(a[2], best[a[1]]) > 60) e[a[1]] += cnt[key] }
             for (k = 0; k < bw; k++) { B[row, k] = best[k]; if (n[k] && e[k] / n[k] >= 0.25) bad[row, k] = 1 }
@@ -536,14 +536,25 @@ GRID_AWK='
             if (steady) MS[cx[x]] = MS[cx[x]] c
             if (map) c = mapc(c)
             cnt[cx[x], c]++; if (learn) n[c]++ } }
+    # Shades within 30 of each other vote together: noise can split one colour into two shades
+    # (or tint it, under a shadow) and let a colour with fewer pixels win. Ties go as in
+    # better: to the colour more common overall.
+    function group(k,   i, j, c, g, bc, bg) {
+        if (MCN[k] < 2) return
+        bc = ""
+        for (i = 1; i <= MCN[k]; i++) { c = MCC[k, i]; g = 0
+            for (j = 1; j <= MCN[k]; j++) if (nearc(MCC[k, j], c)) g += cnt[k, MCC[k, j]]
+            if (bc == "" || better(c, g, bc, bg)) { bc = c; bg = g } }
+        best[k] = bc }
     # A thin line, blurred: in a source that was blurred, a line narrower than a cell (such as
     # an outline) can come out as one pixel of its colour with blends of it and the colours
     # beside it on both sides, which then outnumber it in the middle of the cell. So when the
     # colour most common there (best[k]) is such a blend, of a colour a in the middle and a
     # colour b just around the cell, and the cell has pixels of a with blends of a and b on
     # both sides (across or down), the blends count as a; a then becomes the colour of the
-    # cell if it has more of them than the blend had. a must make up a quarter of the middle
-    # (with its near shades), so that a speck of noise is no line. (Of several, the a with most.)
+    # cell if it has more of them than the blend had (with its near shades). a must make up
+    # a quarter of the middle (with its near shades), so that a speck of noise is no line. (Of
+    # several, the a with most.)
     function thin(k,   n, NA, wc, i, j, c, a, b, x, y, x0, x1, y0, y1, RN, va, bv, ba, bb) {
         wc = best[k]; if (MCN[k] < 2) return
         # (the colours of the middle, and how many of them are near each: a needs a quarter)
@@ -562,7 +573,7 @@ GRID_AWK='
                 if (b == a || !blendc(wc, a, b) || !sides(a, b, x0, x1, y0, y1)) continue
                 va = 0; for (j = 1; j <= MCN[k]; j++) { c = MCC[k, j]; if (nearc(c, a) || blendc(c, a, b)) va += cnt[k, c] }
                 if (va > bv) bv = va }
-            if (bv > cnt[k, wc] && (ba == "" || better(a, bv, ba, bb))) { ba = a; bb = bv } }
+            if (bv > NA[wc] && (ba == "" || better(a, bv, ba, bb))) { ba = a; bb = bv } }
         if (ba != "") best[k] = ba }
     # Is colour c within 30 of a (and as transparent)?
     function nearc(c, a) { return substr(c, 7, 2) == substr(a, 7, 2) && dist(substr(c, 1, 6), substr(a, 1, 6)) <= 30 }
