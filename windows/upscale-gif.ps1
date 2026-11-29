@@ -603,13 +603,87 @@ public class UpscaleGifGridRestore {
             }
             for (int k = 0; k < bw; k++) {
                 bool any; uint best = Pick(cnt[k], out any);
-                if (steady) { best = Steady(r * bw + k, look[k].ToArray(), best, any); look[k].Clear(); }
+                if (steady) { best = Thin(r, k, cnt[k], best); best = Steady(r * bw + k, look[k].ToArray(), best, any); look[k].Clear(); }
                 int all = 0, far = 0;
                 foreach (var e in cnt[k]) { all += e.Value; if (Dist(e.Key, best) > 60) far += e.Value; }
                 B[r * bw + k] = best; bad[r * bw + k] = all > 0 && (double)far / all >= 0.25;
                 cnt[k].Clear();
             }
         }
+    }
+    // A thin line, blurred: in a source that was blurred, a line narrower than a cell (such as
+    // an outline) can come out as one pixel of its colour with blends of it and the colours
+    // beside it on both sides, which then outnumber it in the middle of the cell. So when the
+    // colour most common there (wc) is such a blend, of a colour a in the middle and a colour
+    // b just around the cell, and the cell has pixels of a with blends of a and b on both
+    // sides (across or down), the blends count as a; a then becomes the colour of the cell if
+    // it has more of them than the blend had. a must make up a quarter of the middle (with its
+    // near shades), so that a speck of noise is no line. (Of several, the a with most.)
+    uint Thin(int r, int k, System.Collections.Generic.Dictionary<uint, int> cnt, uint wc) {
+        if (cnt.Count < 2) return wc;
+        int n = 0; foreach (var e in cnt) n += e.Value;
+        var na = new System.Collections.Generic.Dictionary<uint, int>();
+        foreach (var a in cnt.Keys) { int m = 0; foreach (var e in cnt) if (NearC(e.Key, a)) m += e.Value; na[a] = m; }
+        bool cand = false;
+        foreach (var a in cnt.Keys) if (a != wc && !NearC(wc, a) && 4 * na[a] >= n) { cand = true; break; }
+        if (!cand) return wc;
+        int x0 = xs[k], x1 = xe[k], y0 = ys[r], y1 = ye[r];
+        var ring = new System.Collections.Generic.HashSet<uint>();
+        for (int y = y0 - 1; y <= y1 + 1; y++) if (y >= 0 && y < h)
+            for (int x = x0 - 1; x <= x1 + 1; x++) if (x >= 0 && x < w && (y < y0 || y > y1 || x < x0 || x > x1)) ring.Add(px[y * w + x]);
+        bool found = false; uint ba = 0; int bb = 0;
+        foreach (var a in cnt.Keys) {
+            if (a == wc || NearC(wc, a) || 4 * na[a] < n) continue;
+            int bv = 0;
+            foreach (var b in ring) {
+                if (b == a || !BlendC(wc, a, b) || !Sides(a, b, x0, x1, y0, y1)) continue;
+                int va = 0; foreach (var e in cnt) if (NearC(e.Key, a) || BlendC(e.Key, a, b)) va += e.Value;
+                if (va > bv) bv = va;
+            }
+            if (bv > cnt[wc] && (!found || Better(a, bv, ba, bb))) { found = true; ba = a; bb = bv; }
+        }
+        return found ? ba : wc;
+    }
+    // Is colour c within 30 of a (and as transparent)?
+    static bool NearC(uint c, uint a) { return (c & 255) == (a & 255) && Dist(c, a) <= 30; }
+    // Is colour c a blend of a and b (a fifth to four fifths of the way, within 24 of the line
+    // between them), with a and b at least 60 apart?
+    System.Collections.Generic.Dictionary<System.Tuple<uint, uint, uint>, bool> blendCache = new System.Collections.Generic.Dictionary<System.Tuple<uint, uint, uint>, bool>();
+    bool BlendC(uint c, uint a, uint b) {
+        var key = System.Tuple.Create(c, a, b); bool v;
+        if (blendCache.TryGetValue(key, out v)) return v;
+        v = false;
+        if (c != a && !NearC(c, a) && (c & 255) == (a & 255) && (b & 255) == (a & 255)) {
+            int n = 0, d = 0;
+            for (int sh = 24; sh >= 8; sh -= 8) {
+                int u = (int)((c >> sh) & 255) - (int)((a >> sh) & 255), q = (int)((b >> sh) & 255) - (int)((a >> sh) & 255);
+                n += q * q; d += u * q;
+            }
+            if (n >= 1200) {
+                double t = (double)d / n;
+                if (!(t < 0.2 || t > 0.8)) {
+                    double e = 0;
+                    for (int sh = 24; sh >= 8; sh -= 8) {
+                        double u = (int)((c >> sh) & 255) - (int)((a >> sh) & 255) - t * ((int)((b >> sh) & 255) - (int)((a >> sh) & 255));
+                        e += u < 0 ? -u : u;
+                    }
+                    v = e <= 24;
+                }
+            }
+        }
+        blendCache[key] = v; return v;
+    }
+    // Does a row or column of the cell have pixels near a with blends of a and b before and after?
+    bool Sides(uint a, uint b, int x0, int x1, int y0, int y1) {
+        var sb = new System.Text.StringBuilder();
+        for (int y = y0; y <= y1; y++) { sb.Clear(); for (int x = x0; x <= x1; x++) sb.Append(Mark(px[y * w + x], a, b)); if (Around(sb.ToString())) return true; }
+        for (int x = x0; x <= x1; x++) { sb.Clear(); for (int y = y0; y <= y1; y++) sb.Append(Mark(px[y * w + x], a, b)); if (Around(sb.ToString())) return true; }
+        return false;
+    }
+    char Mark(uint c, uint a, uint b) { return NearC(c, a) ? 'a' : BlendC(c, a, b) ? 'b' : '.'; }
+    static bool Around(string s) {
+        int p = s.IndexOf('a'); if (p < 0 || s.IndexOf('b', 0, p) < 0) return false;
+        int q = s.LastIndexOf('a'); return s.IndexOf('b', q + 1) >= 0;
     }
     // Keeps a cell steady from frame to frame. GIFs re-quantised frame by frame scatter the
     // same colour over shades up to about 60 apart (the sum of the RGB differences), which can

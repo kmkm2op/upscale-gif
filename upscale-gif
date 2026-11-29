@@ -515,7 +515,10 @@ GRID_AWK='
     function flush(   k, key, a, n, e, o) {
         if (row < 0) return
         split("", best); choose(cnt, best)
-        if (steady) for (k = 0; k < bw; k++) steady1(k)
+        if (steady) {
+            split("", MCN); split("", MCC)
+            for (key in cnt) { split(key, a, SUBSEP); MCC[a[1], ++MCN[a[1]]] = a[2] }
+            for (k = 0; k < bw; k++) { thin(k); steady1(k) } }
         if (learn || ov) {
             for (key in cnt) { split(key, a, SUBSEP); n[a[1]] += cnt[key]; if (dist(a[2], best[a[1]]) > 60) e[a[1]] += cnt[key] }
             for (k = 0; k < bw; k++) { B[row, k] = best[k]; if (n[k] && e[k] / n[k] >= 0.25) bad[row, k] = 1 }
@@ -525,7 +528,7 @@ GRID_AWK='
     function pixels(y, map,   x, c, r) {
         if (y == 0) endframe()
         framed = 1
-        if (learn || ov) L[y] = $0
+        if (learn || ov || steady) L[y] = $0
         r = ry[y]; if (r != row) flush(); if (r < 0) return
         row = r
         if (cy[y] >= 0) for (x = 0; x < w; x++) if (cx[x] >= 0) {
@@ -533,6 +536,55 @@ GRID_AWK='
             if (steady) MS[cx[x]] = MS[cx[x]] c
             if (map) c = mapc(c)
             cnt[cx[x], c]++; if (learn) n[c]++ } }
+    # A thin line, blurred: in a source that was blurred, a line narrower than a cell (such as
+    # an outline) can come out as one pixel of its colour with blends of it and the colours
+    # beside it on both sides, which then outnumber it in the middle of the cell. So when the
+    # colour most common there (best[k]) is such a blend, of a colour a in the middle and a
+    # colour b just around the cell, and the cell has pixels of a with blends of a and b on
+    # both sides (across or down), the blends count as a; a then becomes the colour of the
+    # cell if it has more of them than the blend had. a must make up a quarter of the middle
+    # (with its near shades), so that a speck of noise is no line. (Of several, the a with most.)
+    function thin(k,   n, NA, wc, i, j, c, a, b, x, y, x0, x1, y0, y1, RN, va, bv, ba, bb) {
+        wc = best[k]; if (MCN[k] < 2) return
+        # (the colours of the middle, and how many of them are near each: a needs a quarter)
+        n = 0; for (i = 1; i <= MCN[k]; i++) n += cnt[k, MCC[k, i]]
+        for (i = 1; i <= MCN[k]; i++) { a = MCC[k, i]; NA[a] = 0
+            for (j = 1; j <= MCN[k]; j++) if (nearc(MCC[k, j], a)) NA[a] += cnt[k, MCC[k, j]] }
+        for (i = 1; i <= MCN[k]; i++) { a = MCC[k, i]; if (a != wc && !nearc(wc, a) && 4 * NA[a] >= n) break }
+        if (i > MCN[k]) return
+        x0 = xs[k]; x1 = xe[k]; y0 = ys[row]; y1 = ye[row]
+        for (y = y0 - 1; y <= y1 + 1; y++) if (y >= 0 && y < h)
+            for (x = x0 - 1; x <= x1 + 1; x++) if (x >= 0 && x < w && (y < y0 || y > y1 || x < x0 || x > x1)) RN[pxc(y, x)] = 1
+        ba = ""
+        for (i = 1; i <= MCN[k]; i++) { a = MCC[k, i]; if (a == wc || nearc(wc, a) || 4 * NA[a] < n) continue
+            bv = 0
+            for (b in RN) {
+                if (b == a || !blendc(wc, a, b) || !sides(a, b, x0, x1, y0, y1)) continue
+                va = 0; for (j = 1; j <= MCN[k]; j++) { c = MCC[k, j]; if (nearc(c, a) || blendc(c, a, b)) va += cnt[k, c] }
+                if (va > bv) bv = va }
+            if (bv > cnt[k, wc] && (ba == "" || better(a, bv, ba, bb))) { ba = a; bb = bv } }
+        if (ba != "") best[k] = ba }
+    # Is colour c within 30 of a (and as transparent)?
+    function nearc(c, a) { return substr(c, 7, 2) == substr(a, 7, 2) && dist(substr(c, 1, 6), substr(a, 1, 6)) <= 30 }
+    # Is colour c a blend of a and b (a fifth to four fifths of the way, within 24 of the line
+    # between them), with a and b at least 60 apart?
+    function blendc(c, a, b,   key, z, u, v, n, d, t, e) {
+        key = c SUBSEP a SUBSEP b; if (key in BLC) return BLC[key]
+        if (c == a || nearc(c, a) || substr(c, 7, 2) != substr(a, 7, 2) || substr(b, 7, 2) != substr(a, 7, 2)) return BLC[key] = 0
+        n = d = 0
+        for (z = 1; z <= 5; z += 2) { u = H2[substr(c, z, 2)] - H2[substr(a, z, 2)]; v = H2[substr(b, z, 2)] - H2[substr(a, z, 2)]; n += v * v; d += u * v }
+        if (n < 1200) return BLC[key] = 0
+        t = d / n; if (t < 0.2 || t > 0.8) return BLC[key] = 0
+        e = 0; for (z = 1; z <= 5; z += 2) { u = H2[substr(c, z, 2)] - H2[substr(a, z, 2)] - t * (H2[substr(b, z, 2)] - H2[substr(a, z, 2)]); e += u < 0 ? -u : u }
+        return BLC[key] = (e <= 24) }
+    # Does a row or column of the cell have pixels near a with blends of a and b before and after?
+    function sides(a, b, x0, x1, y0, y1,   x, y, sx) {
+        for (y = y0; y <= y1; y++) { sx = ""; for (x = x0; x <= x1; x++) sx = sx mark(pxc(y, x), a, b); if (around1(sx)) return 1 }
+        for (x = x0; x <= x1; x++) { sx = ""; for (y = y0; y <= y1; y++) sx = sx mark(pxc(y, x), a, b); if (around1(sx)) return 1 }
+        return 0 }
+    function mark(c, a, b) { return nearc(c, a) ? "a" : blendc(c, a, b) ? "b" : "." }
+    function around1(sx,   p) { p = index(sx, "a"); if (!p || !index(substr(sx, 1, p - 1), "b")) return 0
+        match(sx, /a[^a]*$/); return index(substr(sx, RSTART + 1), "b") > 0 }
     # Keeps cell k of this row steady from frame to frame. GIFs re-quantised frame by frame
     # scatter the same colour over shades up to about 60 apart (the sum of the RGB
     # differences), which can tip a near tie in the middle of a cell either way, or move a
@@ -575,7 +627,13 @@ GRID_AWK='
     function rowpx(y,   a, x, c) {
         if (y in done) return
         done[y] = 1; split(L[y], a, " ")
-        for (x = 0; x < w; x++) { c = a[4*x+1] a[4*x+2] a[4*x+3] a[4*x+4]; if (ov) c = mapc(c); RP[y, x] = c } }
+        for (x = 0; x < w; x++) { c = a[4*x+1] a[4*x+2] a[4*x+3] a[4*x+4]; if (ov || steady) c = mapc(c); RP[y, x] = c } }
+    # The colour of pixel (y, x) of the current frame, as rowpx gives it, without reading the
+    # whole row (od prints each byte as a space and two digits)
+    function pxc(y, x,   o) {
+        if ((y, x) in RP) return RP[y, x]
+        o = 12 * x + 2
+        return RP[y, x] = mapc(substr(L[y], o, 2) substr(L[y], o + 3, 2) substr(L[y], o + 6, 2) substr(L[y], o + 9, 2)) }
     function mapc(c) { return (c in to) ? to[c] : c }
     # How many of the 8 cells around cell (r, c) are in S
     function near(S, r, c,   i, j, m) { m = 0; for (i = -1; i <= 1; i++) for (j = -1; j <= 1; j++) if ((i || j) && ((r + j, c + i) in S)) m++; return m }

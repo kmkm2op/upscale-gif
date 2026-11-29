@@ -240,6 +240,11 @@ cell's middle, away from its blurred edges. Nearly identical shades (a total RGB
 of 18 or less, typical of compression noise) count as one colour, so noise can't outvote
 the real colour; the result only uses colours from the original. It then scales that
 restored picture by a whole number, so every pixel comes out the same size.
+A line thinner than a cell, such as an outline in a part that was blurred, can come out
+as one pixel of its colour with blends of it and the colours beside it on both sides; those
+blends then outnumber it. When a cell's most common colour is such a blend, and the line's
+colour makes up at least a quarter of the cell's middle, the cell takes the line's colour.
+
 In animations, each cell also stays steady from frame to frame: GIFs that were re-quantised
 frame by frame scatter the same colour over slightly different shades, which could tip a
 cell that is nearly a tie between two colours either way, or move a whole area to a
