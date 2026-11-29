@@ -472,8 +472,69 @@ public static class UpscaleGifPixelGrid {
             }
         }
         double[] gx = Grid(ex, 220, 1600), gy = Grid(ey, 220, 1600);
-        if (gx == null || gy == null || gx[1] < 0.3 || gy[1] < 0.3 || Math.Abs(gx[0] - gy[0]) > 0.05 * gx[0]) return null;
+        if (gx == null || gy == null) return null;
+        Fit(ex, gx); Fit(ey, gy);
+        if (gx[1] < 0.3 || gy[1] < 0.3 || Math.Abs(gx[0] - gy[0]) > 0.05 * gx[0]) return null;
+        // Enlarged, not drawn on a regular layout (a font or tile sheet at its own size): in the
+        // first frame, of the cells with an edge along their sides (over 60, the sum of the RGB
+        // differences), at least 4 and 30% are clean inside (no edge stronger than half of the
+        // strongest along their sides). Enlarged art has 35% or more even when blurred or with a
+        // layer on another grid; art at its own size has 20% or less.
+        int[] kx = new int[w], ky = new int[h];
+        for (int x = 0; x < w; x++) kx[x] = (int)((x + 0.5 - gx[2]) / gx[0] + 1000);
+        for (int y = 0; y < h; y++) ky[y] = (int)((y + 0.5 - gy[2]) / gy[0] + 1000);
+        var inner = new System.Collections.Generic.Dictionary<long, int>();
+        var border = new System.Collections.Generic.Dictionary<long, int>();
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            long k = (long)ky[y] * 100000 + kx[x]; int i = (y * w + x) * 3;
+            if (x > 0) {
+                int d = Math.Abs(rgb[i] - rgb[i - 3]) + Math.Abs(rgb[i + 1] - rgb[i - 2]) + Math.Abs(rgb[i + 2] - rgb[i - 1]);
+                Max(kx[x] == kx[x - 1] ? inner : border, k, d);
+            }
+            if (y > 0) {
+                int j = i - w * 3;
+                int d = Math.Abs(rgb[i] - rgb[j]) + Math.Abs(rgb[i + 1] - rgb[j + 1]) + Math.Abs(rgb[i + 2] - rgb[j + 2]);
+                Max(ky[y] == ky[y - 1] ? inner : border, k, d);
+            }
+        }
+        int na = 0, nc = 0;
+        foreach (var e in border) if (e.Value > 60) { na++; int v; inner.TryGetValue(e.Key, out v); if (v <= 0.5 * e.Value) nc++; }
+        if (nc < 4 || nc < 0.3 * na) return null;
         return new double[] { gx[0], gy[0], gx[2], gy[2] };
+    }
+    static void Max(System.Collections.Generic.Dictionary<long, int> m, long k, int d) { int v; if (!m.TryGetValue(k, out v) || d > v) m[k] = d; }
+    // The grid g of Grid fitted to the edges near its lines (within 0.4 of a cell, weighted by
+    // their strength), by least squares: the peak of the profile is only as exact as a small
+    // picture allows, and an error of 0.5% adds up to a cell across 100. Kept if it moves the
+    // size by no more than 2%.
+    public static void Fit(double[] e, double[] g) {
+        double p = g[0], f = g[2];
+        for (int it = 0; it < 3; it++) {
+            double sw = 0, sk = 0, skk = 0, si = 0, sik = 0;
+            for (int i = 1; i < e.Length; i++) {
+                if (e[i] <= 0) continue;
+                int k = (int)((i - f) / p + 1000.5) - 1000; double r = i - f - k * p;
+                if (r > 0.4 * p || r < -0.4 * p) continue;
+                sw += e[i]; sk += e[i] * k; skk += e[i] * k * k; si += e[i] * i; sik += e[i] * i * k;
+            }
+            double d = sw * skk - sk * sk; if (sw <= 0 || d <= 0) return;
+            double q = (sw * sik - sk * si) / d; if (q > 1.02 * g[0] || q < 0.98 * g[0]) return;
+            f = (si - q * sk) / sw; p = q;
+        }
+        g[0] = p; g[2] = f - Math.Truncate(f / p) * p; if (g[2] < 0) g[2] += p;
+    }
+    // Is a strip at the picture edge (pixels 0 to e, not included) as good as a cell of p: as
+    // many pixels as a cell can show (a cell of 2.5 px shows 2 or 3), or 80% of one?
+    public static bool Edge(double e, double p) {
+        double n = Math.Ceiling(e - 0.5); if (n < 0) n = 0;
+        double k = Math.Ceiling(0.8 * p - 0.01); if (Math.Floor(p) < k) k = Math.Floor(p);
+        return n >= k;
+    }
+    // Cells of p across n pixels from f: a last one counts if it is as good as a cell (Edge)
+    public static long Count(double n, double f, double p) {
+        long c = (long)((n - f) / p); double b = Math.Ceiling(f + c * p - 0.5);
+        double k = Math.Ceiling(0.8 * p - 0.01); if (Math.Floor(p) < k) k = Math.Floor(p);
+        return c + (n - b >= k ? 1 : 0);
     }
     // { size, strength, offset } of the strongest grid of lo/100 to hi/100 px in an edge profile
     public static double[] Grid(double[] e, int lo, int hi) {
@@ -607,6 +668,7 @@ public class UpscaleGifGridRestore {
                 int all = 0, far = 0;
                 foreach (var e in cnt[k]) { all += e.Value; if (Dist(e.Key, best) > 60) far += e.Value; }
                 B[r * bw + k] = best; bad[r * bw + k] = all > 0 && (double)far / all >= 0.25;
+                if (n != null && cnt[k].Count > 0) { ncell++; if (cnt[k].Count == 1) nuni++; }
                 cnt[k].Clear();
             }
         }
@@ -780,7 +842,10 @@ public class UpscaleGifGridRestore {
     // Learns from some frames (RGBA): the colours, with nearly identical colours (RGB
     // differences adding up to 18 or less, same transparency) mapped to the most common of
     // them, and a second grid (Layer) from the edges inside clustered, badly explained cells
+    // (cells whose middle is one exact colour, of all, for whether the source is clean)
+    long ncell, nuni;
     public void Learn(byte[] rgba) {
+        ncell = nuni = 0;
         var n = new System.Collections.Generic.Dictionary<uint, long>();
         double[] ex = new double[w], ey = new double[h]; long ncand = 0, frames = 0;
         int frame = w * h * 4;
@@ -817,7 +882,9 @@ public class UpscaleGifGridRestore {
         });
         var kept = new System.Collections.Generic.List<uint>();
         foreach (var e in list) {
-            uint into = 0; int bd = 19; bool found = false;
+            // Nearly identical shades (within 18) are one colour scattered by noise, unless the
+            // source is clean (97% of the cell middles one exact colour): then they are colours
+            uint into = 0; int bd = (ncell > 0 && nuni >= 0.97 * ncell) ? 0 : 19; bool found = false;
             foreach (uint k in kept) {
                 if ((k & 255) != (e.Key & 255)) continue;
                 int d = Dist(e.Key, k); if (d < bd) { bd = d; into = k; found = true; }
@@ -1653,9 +1720,10 @@ function Get-PixelGrid([string]$File, [int]$Stream, [long]$W, [long]$H, [string]
         $r3 = { param($v) [double]::Parse(([double]$v).ToString('F3', $inv), $inv) }
         $fx = ($g[2] + $cx) % $g[0]; $fy = ($g[3] + $cy) % $g[1]
         # A strip at the picture edge that is nearly a whole cell is one (its edge with the
-        # outside can't be seen)
-        if ($fx -ge 0.8 * $g[0]) { $fx -= $g[0] }
-        if ($fy -ge 0.8 * $g[1]) { $fy -= $g[1] }
+        # outside can't be seen): one with as many pixels as a cell can show (a cell of 2.5 px
+        # shows 2 or 3), or 80% of one
+        if ([UpscaleGifPixelGrid]::Edge($fx, $g[0])) { $fx -= $g[0] }
+        if ([UpscaleGifPixelGrid]::Edge($fy, $g[1])) { $fy -= $g[1] }
         return , @((& $r3 $g[0]), (& $r3 $g[1]), (& $r3 $fx), (& $r3 $fy))
     } catch { return $null }
     finally { Remove-Item -LiteralPath $raw -Force -ErrorAction SilentlyContinue }
@@ -2042,8 +2110,8 @@ function Invoke-Main {
         # cell becomes one pixel, of the colour most common in the cell's middle
         $grid = Get-PixelGrid $inputFile $vidx $srcW $srcH $workRoot
         if ($grid) {
-            # A last cell 80% inside the picture counts
-            $baseW = [long][math]::Floor(($srcW - $grid[2]) / $grid[0] + 0.2); $baseH = [long][math]::Floor(($srcH - $grid[3]) / $grid[1] + 0.2)
+            # (a last cell counts if it shows as many pixels as a cell can, or 80% of one)
+            $baseW = [UpscaleGifPixelGrid]::Count($srcW, $grid[2], $grid[0]); $baseH = [UpscaleGifPixelGrid]::Count($srcH, $grid[3], $grid[1])
             $restorer = New-Object UpscaleGifGridRestore ([int]$srcW), ([int]$srcH), $grid[0], $grid[1], $grid[2], $grid[3], ([int]$baseW), ([int]$baseH)
             # Learn the colours from frames spread over the whole animation (up to 2 million
             # pixels), and whether part of it is on a second grid
@@ -2074,11 +2142,18 @@ function Invoke-Main {
             if ($restorer.Layer) {
                 $l = & $f3 $restorer.Layer
                 # A clear second grid (with square cells of 1.5 px or more) that isn't the main
-                # one: not the same size or a whole multiple of it with lines on the main grid's
+                # one: not the same size, a whole multiple of it or a whole fraction of it (1/2,
+                # 1/3...) with lines on the main grid's lines (a fraction there is what
+                # compression in blocks leaves, such as JPEG or lossy WebP of pixel art enlarged 4x)
                 $ratio = $l[0] / $grid[0]; $k = [math]::Floor($ratio + 0.5); $same = $false
                 if ($k -ge 1 -and [math]::Abs($ratio - $k) -lt 0.03 * $ratio) {
                     $d = ($l[2] - $grid[2]) / $grid[0]; $d -= [math]::Truncate($d); if ($d -lt 0) { $d += 1 }; if ($d -gt 0.5) { $d = 1 - $d }
                     $same = $d -lt 0.15
+                }
+                $ratio = $grid[0] / $l[0]; $k = [math]::Floor($ratio + 0.5)
+                if ($k -ge 2 -and [math]::Abs($ratio - $k) -lt 0.03 * $ratio) {
+                    $d = ($l[2] - $grid[2]) / $l[0]; $d -= [math]::Truncate($d); if ($d -lt 0) { $d += 1 }; if ($d -gt 0.5) { $d = 1 - $d }
+                    if ($d -lt 0.15) { $same = $true }
                 }
                 if ($l[4] -ge 0.25 -and $l[5] -ge 0.25 -and $l[0] -ge 1.5 -and [math]::Abs($l[0] - $l[1]) -lt 0.02 * $l[0] -and -not $same) { $layer = $l }
             }

@@ -435,6 +435,22 @@ FOURIER_AWK='
             v = sqrt(re * re + im * im) / tot; if (v > fine) { fine = v; fp = P; fph = atan2(im, re) / 6.283185307 * P + c } }
         out["p"] = fp; out["s"] = fine; out["f"] = fph - int(fph / fp) * fp; if (out["f"] < 0) out["f"] += fp
         return 1
+    }
+    # fit(e, n, out): the grid out of grid() fitted to the edges near its lines (within 0.4
+    # of a cell, weighted by their strength), by least squares: the peak of the
+    # profile is only as exact as a small picture allows, and an error of 0.5% adds up to a
+    # cell across 100. Kept if it moves the size by no more than 2%.
+    function fit(e, n, out,   it, i, k, r, p, f, sw, sk, skk, si, sik, d, q) {
+        p = out["p"]; f = out["f"]
+        for (it = 0; it < 3; it++) { sw = sk = skk = si = sik = 0
+            for (i = 1; i < n; i++) { if (e[i] <= 0) continue
+                k = int((i - f) / p + 1000.5) - 1000; r = i - f - k * p
+                if (r > 0.4 * p || r < -0.4 * p) continue
+                sw += e[i]; sk += e[i] * k; skk += e[i] * k * k; si += e[i] * i; sik += e[i] * i * k }
+            d = sw * skk - sk * sk; if (sw <= 0 || d <= 0) return
+            q = (sw * sik - sk * si) / d; if (q > 1.02 * out["p"] || q < 0.98 * out["p"]) return
+            f = (si - q * sk) / sw; p = q }
+        out["p"] = p; out["f"] = f - int(f / p) * p; if (out["f"] < 0) out["f"] += p
     }'
 # pixel_grid: if the input is pixel art that was already enlarged by 2.2x or more, possibly
 # by an uneven factor such as 3.5x (which makes pixels alternate between 3 and 4 wide and
@@ -448,18 +464,40 @@ pixel_grid() {
     ffmpeg -nostdin -v error -i "$input" -map "0:$vidx" -frames:v 6 -vf "crop=$cw:$ch:$cx:$cy" \
         -f rawvideo -pix_fmt rgb24 - 2>/dev/null | od -An -tu1 -v -w$((cw * 3)) | awk -v w="$cw" -v h="$ch" -v cx="$cx" -v cy="$cy" "$FOURIER_AWK"'
         function abs(v) { return v < 0 ? -v : v }
+        # Is a strip of the picture (pixels 0 to its end e, not included) as good as a cell of p?
+        function edge(e, p,   n, k) { n = e - 0.5; n = (n > int(n)) ? int(n) + 1 : int(n); k = 0.8 * p - 0.01
+            k = (k > int(k)) ? int(k) + 1 : int(k); if (int(p) < k) k = int(p); return n >= k }
         { r = (NR - 1) % h
+          if (NR <= h) F1[r] = $0
           for (x = 1; x < w; x++) ex[x] += abs($(3*x+1) - $(3*x-2)) + abs($(3*x+2) - $(3*x-1)) + abs($(3*x+3) - $(3*x))
           if (r > 0) for (i = 1; i <= NF; i++) ey[r] += abs($i - prev[i])
           for (i = 1; i <= NF; i++) prev[i] = $i }
         END {
             if (!grid(ex, w, X, 220, 1600) || !grid(ey, h, Y, 220, 1600)) exit
+            fit(ex, w, X); fit(ey, h, Y)
             # A clear grid, the same size both ways (photos, video and dithering have none)
             if (X["s"] < 0.3 || Y["s"] < 0.3 || abs(X["p"] - Y["p"]) > 0.05 * X["p"]) exit
+            # Enlarged, not drawn on a regular layout (a font or tile sheet at its own size): in
+            # the first frame, of the cells with an edge along their sides (over 60, the sum of
+            # the RGB differences), at least 4 and 30% are clean inside (no edge stronger than
+            # half of the strongest along their sides). Enlarged art has 35% or more even when
+            # blurred or with a layer on another grid; art at its own size has 20% or less.
+            for (x = 0; x < w; x++) KX[x] = int((x + 0.5 - X["f"]) / X["p"] + 1000)
+            for (y = 0; y < h; y++) KY[y] = int((y + 0.5 - Y["f"]) / Y["p"] + 1000)
+            for (y = 0; y < h; y++) { split(F1[y], c, " ")
+                for (x = 0; x < w; x++) { k = KY[y] SUBSEP KX[x]
+                    if (x > 0) { d = abs(c[3*x+1] - c[3*x-2]) + abs(c[3*x+2] - c[3*x-1]) + abs(c[3*x+3] - c[3*x])
+                        if (KX[x] == KX[x-1]) { if (d > IN[k]) IN[k] = d } else if (d > BO[k]) BO[k] = d }
+                    if (y > 0) { d = abs(c[3*x+1] - p[3*x+1]) + abs(c[3*x+2] - p[3*x+2]) + abs(c[3*x+3] - p[3*x+3])
+                        if (KY[y] == KY[y-1]) { if (d > IN[k]) IN[k] = d } else if (d > BO[k]) BO[k] = d } }
+                split(F1[y], p, " ") }
+            for (k in BO) if (BO[k] > 60) { na++; if (IN[k] <= 0.5 * BO[k]) nc++ }
+            if (nc < 4 || nc < 0.3 * na) exit
             fx = X["f"] + cx; fx -= int(fx / X["p"]) * X["p"]; fy = Y["f"] + cy; fy -= int(fy / Y["p"]) * Y["p"]
             # A strip at the picture edge that is nearly a whole cell is one (its edge with
-            # the outside can'"'"'t be seen)
-            if (fx >= 0.8 * X["p"]) fx -= X["p"]; if (fy >= 0.8 * Y["p"]) fy -= Y["p"]
+            # the outside can'"'"'t be seen): one with as many pixels as a cell can show (a cell
+            # of 2.5 px shows 2 or 3), or 80% of one
+            if (edge(fx, X["p"])) fx -= X["p"]; if (edge(fy, Y["p"])) fy -= Y["p"]
             printf "%.3f %.3f %.3f %.3f\n", X["p"], Y["p"], fx, fy }' || true
 }
 # Restoring enlarged pixel art. Each grid cell becomes one pixel: the colour most common in
@@ -512,7 +550,7 @@ GRID_AWK='
     function pick(cnt,   c, b, bn) { b = ""; for (c in cnt) if (b == "" || better(c, cnt[c], b, bn)) { bn = cnt[c]; b = c }; return b }
     # A row of cells is complete: print it (restoring), and note the cells whose middles the
     # main colour explains badly (a quarter or more of the pixels far from it)
-    function flush(   k, key, a, n, e, o) {
+    function flush(   k, key, a, n, e, o, nd) {
         if (row < 0) return
         split("", best); choose(cnt, best)
         if (steady) {
@@ -520,8 +558,10 @@ GRID_AWK='
             for (key in cnt) { split(key, a, SUBSEP); MCC[a[1], ++MCN[a[1]]] = a[2] }
             for (k = 0; k < bw; k++) { group(k); thin(k); steady1(k) } }
         if (learn || ov) {
-            for (key in cnt) { split(key, a, SUBSEP); n[a[1]] += cnt[key]; if (dist(a[2], best[a[1]]) > 60) e[a[1]] += cnt[key] }
-            for (k = 0; k < bw; k++) { B[row, k] = best[k]; if (n[k] && e[k] / n[k] >= 0.25) bad[row, k] = 1 }
+            for (key in cnt) { split(key, a, SUBSEP); n[a[1]] += cnt[key]; nd[a[1]]++; if (dist(a[2], best[a[1]]) > 60) e[a[1]] += cnt[key] }
+            for (k = 0; k < bw; k++) { B[row, k] = best[k]; if (n[k] && e[k] / n[k] >= 0.25) bad[row, k] = 1
+                # (cells whose middle is one exact colour, of all, for whether the source is clean)
+                if (learn && n[k]) { ncell++; if (nd[k] == 1) nuni++ } }
         }
         if (!learn && !ov) { o = ""; for (k = 0; k < bw; k++) o = o best[k]; print toupper(o) }
         split("", cnt); row = -1 }
@@ -907,10 +947,13 @@ grid_learn() {
             if (ncand >= 0.002 * frames * bw * bh && grid(ex, w, X, 150, 1600) && grid(ey, h, Y, int(X["p"] * 90), int(X["p"] * 110))) {
                 if (X["f"] >= 0.8 * X["p"]) X["f"] -= X["p"]; if (Y["f"] >= 0.8 * Y["p"]) Y["f"] -= Y["p"]
                 printf " %.3f %.3f %.3f %.3f %.3f %.3f", X["p"], Y["p"], X["f"], Y["f"], X["s"], Y["s"] }
-            print ""; for (c in n) print n[c], c }' | {
+            print ""; print "CLEAN", (ncell && nuni >= 0.97 * ncell); for (c in n) print n[c], c }' | {
         read -r line; echo "$line"
-        sort -k1,1nr -k2,2 | awk "$GRID_AWK"'
-            { c = $2; into = ""; bd = 19
+        # Nearly identical shades (within 18) are one colour scattered by noise, unless the
+        # source is clean (97% of the cell middles one exact colour): then they are colours
+        read -r _ clean
+        sort -k1,1nr -k2,2 | awk -v clean="$clean" "$GRID_AWK"'
+            { c = $2; into = ""; bd = clean ? 0 : 19
               for (i = 1; i <= k; i++) if (substr(kept[i], 7, 2) == substr(c, 7, 2)) { v = dist(c, kept[i]); if (v < bd) { bd = v; into = kept[i] } }
               if (into == "") { kept[++k] = c; into = c }
               print c, into, $1 }'
@@ -1397,8 +1440,12 @@ if (( restore && ! sar_fixed )) && have basenc; then
     # cell becomes one pixel, of the colour most common in the cell's middle (restore_frames)
     read -r gx gy fx fy < <(pixel_grid) || true
     if [[ -n ${gx:-} ]]; then
-        read -r base_w base_h < <(awk -v P="$gx" -v Q="$gy" -v fx="$fx" -v fy="$fy" -v w="$src_w" -v h="$src_h" \
-            'BEGIN { print int((w - fx) / P + 0.2), int((h - fy) / Q + 0.2) }')   # a last cell 80% inside counts
+        # (a last cell counts if it shows as many pixels as a cell can, or 80% of one)
+        read -r base_w base_h < <(awk -v P="$gx" -v Q="$gy" -v fx="$fx" -v fy="$fy" -v w="$src_w" -v h="$src_h" '
+            function cells(n, f, p,   c, b, k) { c = int((n - f) / p); b = f + c * p - 0.5; b = (b > int(b)) ? int(b) + 1 : int(b)
+                k = 0.8 * p - 0.01; k = (k > int(k)) ? int(k) + 1 : int(k); if (int(p) < k) k = int(p)
+                return c + (n - b >= k) }
+            BEGIN { print cells(w, fx, P), cells(h, fy, Q) }')
         grid_args=("$src_w" "$src_h" "$gx" "$gy" "$fx" "$fy" "$base_w" "$base_h")
         # Learn the colours from frames spread over the whole animation (up to 2 million
         # pixels), and whether part of it is on a second grid
@@ -1408,12 +1455,18 @@ if (( restore && ! sar_fixed )) && have basenc; then
         grid_map=${grid_map#*$'\n'}
         enlarged=$(awk -v v="$gx" 'BEGIN { s = sprintf("%.2f", v); sub(/\.?0+$/, "", s); print s }')
         # A clear second grid (with square cells of 1.5 px or more) that isn't the main one: not
-        # the same size or a whole multiple of it with lines on the main grid's lines
+        # the same size, a whole multiple of it or a whole fraction of it (1/2, 1/3...) with
+        # lines on the main grid's lines (a fraction there is what compression in blocks
+        # leaves, such as JPEG or lossy WebP of pixel art enlarged 4x)
         if [[ -n ${g2sy:-} ]] && awk -v P="$gx" -v fx="$fx" -v p="$g2x" -v q="$g2y" -v f="$g2fx" -v sx="$g2sx" -v sy="$g2sy" 'BEGIN {
                 r = p / P; k = int(r + 0.5); same = 0
                 if (k >= 1 && r - k < 0.03 * r && k - r < 0.03 * r) {
                     d = (f - fx) / P; d -= int(d); if (d < 0) d += 1; if (d > 0.5) d = 1 - d
                     same = d < 0.15 }
+                r = P / p; k = int(r + 0.5)
+                if (k >= 2 && r - k < 0.03 * r && k - r < 0.03 * r) {
+                    d = (f - fx) / p; d -= int(d); if (d < 0) d += 1; if (d > 0.5) d = 1 - d
+                    if (d < 0.15) same = 1 }
                 # Square pixels: the same size both ways within 2%
                 exit !(sx >= 0.25 && sy >= 0.25 && p >= 1.5 && p - q < 0.02 * p && q - p < 0.02 * p && !same) }'; then
             read -r ow oh < <(awk -v w="$src_w" -v h="$src_h" -v p="$g2x" -v q="$g2y" -v fx="$g2fx" -v fy="$g2fy" \

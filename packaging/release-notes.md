@@ -7,7 +7,9 @@
   by an uneven factor such as 3.5×, is brought back to its original pixels before scaling,
   so blurred edges and uneven pixel sizes don't carry over. Text and speech bubbles drawn
   at another size are restored on grids of their own. In animations, colours stay steady
-  from frame to frame despite the palette noise of re-saved GIFs.
+  from frame to frame despite the palette noise of re-saved GIFs. Tested against pixel art
+  enlarged by whole and uneven factors, saved as dithered GIF, JPEG, lossy WebP and video:
+  clean enlargements come back exactly, and art at its own size is left alone.
 - **Nearest** (`-m nearest`) is plain nearest-neighbour scaling again: exactly the input's
   pixels, at whole multiples.
 - **1× and 8× models:** custom models run at the scale in their name, as in Upscayl. 1×

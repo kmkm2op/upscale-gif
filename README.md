@@ -278,7 +278,22 @@ the bubble's 18 px).
 A note shows when this happens, e.g. "pixel art
 that was enlarged 3.49×, with a part such as text at 3.01×", or otherwise "restoring its
 original 88×88 pixels".
-Photos, video and art at its original size are left as they are.
+Photos, video and art at its original size are left as they are. A picture only counts as
+enlarged if most of its grid cells are flat inside (at least 30% of those with an edge along
+their sides; enlarged art has 35% or more even when blurred, a font or tile sheet at its own
+size 20% or less), so a regular layout such as a character set isn't mistaken for a grid.
+The grid is fitted to the edges it finds, and a strip at the picture's edge counts as a cell
+if it shows as many pixels as a cell can (a cell of 2.5 px shows 2 or 3). In a clean
+enlargement (97% of cell middles one exact colour) every shade is kept, however close; only
+in noisy sources are nearly identical shades taken as one. A grid at a whole fraction of
+the main one (such as 2 px in art enlarged 4×), lined up with it, is taken for the blocks
+of JPEG or lossy WebP compression, not for a part on a grid of its own.
+
+Tested against pixel art enlarged by whole and uneven factors (2.5× to 6×, also offset),
+saved as dithered GIFs, JPEG, lossy WebP and H.264 video, and animated: clean
+enlargements come back exactly, compressed ones within compression's colour shifts. Not
+detected: art smoothed while enlarging (bilinear or similar), and pictures made of parts
+whose pixels don't line up on one grid; they are scaled as they are.
 
 ### Converting only: `none`
 
