@@ -152,6 +152,11 @@ build_ffmpeg() {
 add_models() {
     mkdir -p "$1"
     sed '/^#/d; /^$/d' "$HERE/models.txt" | while read -r name _; do cp "$DL/models/$name" "$1/"; done
+    # Newer chaiNNer exports (4xNomos2_otf_esrgan) end with a clamp to 0-1 built into the last
+    # layer, which crashes Upscayl's ncnn; the result is clamped when saved anyway, so it goes
+    sed -i 's/ 9=3 -23310=2,0.000000e+00,1.000000e+00$//' "$1/4xNomos2_otf_esrgan.param"
+    echo "0332002123306541c803cd675280eee7f9cdd96f0804a47129f86ebbf9ed4174  $1/4xNomos2_otf_esrgan.param" \
+        | sha256sum -c --quiet || { echo "4xNomos2_otf_esrgan.param: unexpected result after the fix" >&2; exit 1; }
 }
 
 add_common() {   # add_common DIR TARGET: licenses, notices and the icon

@@ -186,8 +186,9 @@ just enlarges the image.
 
 ## Models
 
-The packages include Upscayl's built-in models and its
-[custom models](https://github.com/upscayl/custom-models) collection, 18 in all:
+The packages include Upscayl's built-in models, its
+[custom models](https://github.com/upscayl/custom-models) collection and one photo model
+from [Phhofm](https://github.com/Phhofm/models), 19 in all:
 
 | Model | Good for | License |
 |---|---|---|
@@ -201,6 +202,7 @@ The packages include Upscayl's built-in models and its
 | `ultramix-balanced-4x` | Balance of sharp and smooth | CC BY-NC-SA 4.0 |
 | **Photos** | | |
 | `high-fidelity-4x` | Photos, keeps fine detail | CC BY 4.0 |
+| `4xNomos2_otf_esrgan` | Old or worn photos: grain, blur and JPEG damage, natural faces | CC BY 4.0 |
 | `4xLSDIR` | Photos, clean sources | CC BY 4.0 |
 | **Compressed or noisy pictures** | | |
 | `4xLSDIRplusC`, `4xLSDIRCompactC3` | Photos with JPEG artifacts (C3 is faster) | CC BY 4.0 |
@@ -357,7 +359,36 @@ artifacts. Choose **1× (original size)** in the size list, or use one first and
 upscale its result with another model. Many are on [OpenModelDB](https://openmodeldb.info)
 as PyTorch files; Upscayl needs them converted to NCNN (`.param` + `.bin`), e.g. with
 [chaiNNer](https://github.com/chaiNNer-org/chaiNNer). They can't fix large stains or tears,
-which need inpainting.
+which need inpainting. For old photos the bundled `4xNomos2_otf_esrgan` works well with
+**1× (original size)**: in tests on old prints it reduced grain, blur and JPEG damage and
+kept faces natural (1x-Archiver, often suggested, is trained on cel animation and made
+faces waxy). Specks, scratches and blotches stay. Some newer NCNN exports end with a clamp
+that Upscayl's upscaler crashes on: if a model crashes, delete
+` 9=3 -23310=2,0.000000e+00,1.000000e+00` from the end of the last line of its `.param`
+(the output is clamped when saved anyway).
+
+**Headings:** custom models are listed in the settings window under a heading for what
+they're good for, and `upscale-gif -c` shows which. To choose it, put a text file with the
+model's name next to it (`MyModel.txt` for `MyModel.param`), with a line like
+`group: Photos`. It can be any of the headings (General, Photos, Compressed or noisy
+pictures, Anime, cartoons and digital art, Pixel art, Other models) or a new one. A
+`description:` line sets the text shown after the name (otherwise "Custom model"):
+
+```
+group: Photos
+description: Old scanned photos, removes dust
+```
+
+Without a `group:` line, a word in the model's name decides (the first that matches):
+
+| Name contains | Heading |
+|---|---|
+| anime, cartoon, toon, manga, comic, illustr, drawing, digitalart (or digital-art, digital_art) | Anime, cartoons and digital art |
+| pixel | Pixel art |
+| jpeg, jpg, compress, artifact, artefact, noise, h264, webp, deblock | Compressed or noisy pictures |
+| photo, face, portrait, skin | Photos |
+| general, sharp, universal | General |
+| anything else | Other models |
 
 **8× models** work too, but Upscayl's upscaler keeps transparency only with models up to
 4×, so with them transparent areas become black.

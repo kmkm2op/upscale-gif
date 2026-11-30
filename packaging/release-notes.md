@@ -25,7 +25,7 @@
 | Windows 10/11 (64-bit) | `upscale-gif-*-windows-x64.zip`: extract it and run `Install.cmd` |
 | Linux (x86-64) | `upscale-gif-*-linux-x86_64.tar.gz`: extract it and run `./install.sh` |
 
-Everything is included: Upscayl's upscaler, its 18 AI models and ffmpeg. Four models
+Everything is included: Upscayl's upscaler, its 19 AI models and ffmpeg. Four models
 (UltraSharp, Remacri, UltraMix Balanced, UniScale Restore) are for non-commercial use only. You need a GPU with a
 Vulkan driver. On Linux you also need glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36 or
 newer) and zenity, which shows the settings and progress dialogs (most desktops have it).

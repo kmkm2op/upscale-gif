@@ -30,6 +30,8 @@
 # then UPSCAYL_BIN=squashfs-root/resources/bin/upscayl-bin.
 # Custom models come from the folder chosen in Upscayl (Settings > Custom models folder),
 # or from UPSCAYL_CUSTOM_MODELS. The GPU is -g, else Upscayl's GPU ID setting, else auto.
+# A <model>.txt next to a model can set its heading in the model list and its description,
+# with lines like "group: Photos" and "description: Old scanned photos" (see model_group).
 
 set -euo pipefail
 
@@ -66,13 +68,14 @@ declare -A DESC=(
     [RealESRGAN_General_x4_v3]="General purpose, faster"
     [realesrgan-x4plus-anime]="Digital art, anime, cartoons"
     [4xHFA2k]="Photos, keeps fine detail"
+    [4xNomos2_otf_esrgan]="Old or worn photos: grain, blur and JPEG damage, natural faces"
 )
 # Order of the model list, grouped by what they're good for ("@" starts a group), and the
 # default (the first model available). The pixel-art choices are added to their group below.
 MODEL_ORDER=("@General" upscayl-standard-4x upscayl-lite-4x RealESRGAN_General_WDN_x4_v3
     4x_NMKD-Siax_200k realesrgan-x4plus RealESRGAN_General_x4_v3 remacri-4x ultrasharp-4x
     ultramix-balanced-4x
-    "@Photos" high-fidelity-4x 4xHFA2k 4xLSDIR
+    "@Photos" high-fidelity-4x 4xHFA2k 4xNomos2_otf_esrgan 4xLSDIR
     "@Compressed or noisy pictures" 4xLSDIRplusC 4xLSDIRCompactC3 4xNomos8kSC
     4x_NMKD-Superscale-SP_178000_G uniscale_restore
     "@Anime, cartoons and digital art" digital-art-4x realesrgan-x4plus-anime
@@ -304,6 +307,36 @@ add_models() {
 [[ -n $APP_MODELS ]] && add_models "$APP_MODELS"
 [[ -n $CUSTOM_MODELS && -d $CUSTOM_MODELS ]] && add_models "$CUSTOM_MODELS"
 is_custom() { [[ -n $CUSTOM_MODELS && ${MODEL_DIR[$1]:-} == "$CUSTOM_MODELS" && -z ${DESC[$1]:-} ]]; }
+known_model() { [[ " ${MODEL_ORDER[*]} " == *" $1 "* ]]; }
+# The headings of the model list, in order (MODEL_ORDER's groups and the pixel-art choices)
+MODEL_GROUPS=("General" "Photos" "Compressed or noisy pictures" "Anime, cartoons and digital art" "Pixel art")
+OTHER_GROUP="Other models"
+# A "KEY: value" line from the <model>.txt next to a model (any case, first one wins)
+model_info() {
+    local f=${MODEL_DIR[$1]:-}/$1.txt
+    [[ -f $f ]] || return 0
+    tr -d '\r' <"$f" | sed -n "s/^[[:space:]]*$2[[:space:]]*:[[:space:]]*//Ip" | head -1 | sed 's/[[:space:]]*$//'
+}
+# The heading for a model that isn't in MODEL_ORDER: the "group:" in its .txt (one of
+# MODEL_GROUPS in any case, or a new heading), else the first match among words in its name,
+# else OTHER_GROUP
+model_group() {
+    local g k
+    g=$(model_info "$1" group)
+    if [[ -n $g ]]; then
+        for k in "${MODEL_GROUPS[@]}" "$OTHER_GROUP"; do [[ ${g,,} != "${k,,}" ]] || { echo "$k"; return; }; done
+        echo "$g"; return
+    fi
+    case ${1,,} in
+        *anime*|*cartoon*|*toon*|*manga*|*comic*|*illustr*|*drawing*|*digitalart*|*digital-art*|*digital_art*)
+            echo "${MODEL_GROUPS[3]}" ;;
+        *pixel*) echo "${MODEL_GROUPS[4]}" ;;
+        *jpeg*|*jpg*|*compress*|*artifact*|*artefact*|*noise*|*h264*|*webp*|*deblock*) echo "${MODEL_GROUPS[2]}" ;;
+        *photo*|*face*|*portrait*|*skin*) echo "${MODEL_GROUPS[1]}" ;;
+        *general*|*sharp*|*universal*) echo "${MODEL_GROUPS[0]}" ;;
+        *) echo "$OTHER_GROUP" ;;
+    esac
+}
 # The scale upscayl-bin runs a model at: the first of x1/1x, x2/2x, x3/3x, x4/4x, x8/8x and
 # x16/16x in its name, as written (so "x16" counts as x1, as there). Only for a name with
 # none does it use -z: then the same in any case, else 4x.
@@ -349,7 +382,9 @@ declare -A ENCODER=([gif]=gif [mp4]=libx264 [webm]=libvpx-vp9 [avif]=libaom-av1 
 check() {
     local ok=0 f m src line builtin=() app=() custom=()
     for m in "${MODEL_LIST[@]}"; do
-        f=$m; (( $(model_scale "$m") == 4 )) || f+=" ($(model_scale "$m")×)"
+        f=""; (( $(model_scale "$m") == 4 )) || f="$(model_scale "$m")×"
+        known_model "$m" || f+="${f:+, }listed under $(model_group "$m")"
+        f="$m${f:+ ($f)}"
         case ${MODEL_DIR[$m]} in
             "$MODELS") builtin+=("$f") ;; "$APP_MODELS") app+=("$f") ;; *) custom+=("$f") ;;
         esac
@@ -374,7 +409,8 @@ check() {
         echo "Custom models:  $CUSTOM_MODELS (from $src) is missing"
     else
         echo "Custom models:  $CUSTOM_MODELS (from $src)"
-        echo "                ${custom[*]:-no usable .param/.bin pairs}"
+        (( ${#custom[@]} )) || echo "                no usable .param/.bin pairs"
+        (( ! ${#custom[@]} )) || printf '                %s\n' "${custom[@]}"
     fi
     if [[ -n $UPSCAYL && -n $MODELS ]]; then
         load_gpus
@@ -1244,9 +1280,29 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
     done
 
     # Every model under a heading for its group (choosing a heading means the first model
-    # under it), and before them the last-used one, as zenity selects the first item
+    # under it), and before them the last-used one, as zenity selects the first item. Other
+    # models follow a group's own (model_group); new headings come before OTHER_GROUP.
+    declare -A extra=(); extra_groups=()
+    for m in "${MODEL_LIST[@]}"; do
+        ! known_model "$m" || continue
+        g=$(model_group "$m")
+        [[ -n ${extra[$g]+set} ]] || extra_groups+=("$g")
+        extra[$g]+="$m"$'\n'
+    done
+    order=() group=""
+    add_extra() { local m; while IFS= read -r m; do [[ -z $m ]] || order+=("$m"); done <<<"${extra[$1]:-}"; }
+    for m in "${MODEL_ORDER[@]}" "@${MODEL_GROUPS[4]}" "$RESTORE" "$NEAREST" "@"; do
+        [[ $m == @* ]] || { order+=("$m"); continue; }
+        [[ -z $group ]] || add_extra "$group"
+        group=${m#@}; [[ -z $group ]] || order+=("$m")
+    done
+    for g in "${extra_groups[@]}"; do
+        [[ " ${MODEL_GROUPS[*]} $OTHER_GROUP " != *" $g "* ]] || continue
+        order+=("@$g"); add_extra "$g"
+    done
+    order+=("@$OTHER_GROUP"); add_extra "$OTHER_GROUP"
     model_items=() group="" seen=" "
-    for m in "${MODEL_ORDER[@]}" "@Pixel art (no AI)" "$RESTORE" "$NEAREST" "@Other models" "${MODEL_LIST[@]}"; do
+    for m in "${order[@]}"; do
         [[ $m != @* ]] || { group=${m#@}; continue; }
         [[ -n ${MODEL_DIR[$m]:-} && $m != "$CONVERT" && $seen != *" $m "* ]] || continue
         seen+="$m "
@@ -1258,7 +1314,8 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
         elif [[ -n ${DESC[$m]:-} ]]; then
             item="$m — ${DESC[$m]}"
         else
-            item=$m; is_custom "$m" && item+=" — Custom model"
+            item=$m d=$(model_info "$m" description); d=${d//|//}
+            if [[ -n $d ]]; then item+=" — $d"; elif is_custom "$m"; then item+=" — Custom model"; fi
             if (( $(model_scale "$m") != 4 )); then
                 if [[ $item == *—* ]]; then item+=", "; else item+=" — "; fi
                 item+="$(model_scale "$m")×"

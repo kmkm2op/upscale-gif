@@ -18,6 +18,8 @@ upscayl-bin.exe) and UPSCAYL_MODELS for another Upscayl install, or put ffmpeg.e
 ffprobe.exe next to this script. Custom models come from the folder chosen in Upscayl
 (Settings > Custom models folder), or from UPSCAYL_CUSTOM_MODELS. The GPU is -g, else
 Upscayl's GPU ID setting, else auto. Temporary frames go to %TEMP%, or UPSCALE_GIF_TEMP.
+A <model>.txt next to a model can set its heading in the model list and its description,
+with lines like "group: Photos" and "description: Old scanned photos" (see Get-ModelGroup).
 #>
 param(
     [Parameter(Position = 0)] [string]$Path,
@@ -75,13 +77,14 @@ $Desc = @{
     'RealESRGAN_General_x4_v3' = 'General purpose, faster'
     'realesrgan-x4plus-anime' = 'Digital art, anime, cartoons'
     '4xHFA2k' = 'Photos, keeps fine detail'
+    '4xNomos2_otf_esrgan' = 'Old or worn photos: grain, blur and JPEG damage, natural faces'
 }
 # Order of the model list, grouped by what they're good for ('@' starts a group), and the
 # default (the first model available). The pixel-art choices are added to their group below.
 $ModelOrder = '@General', 'upscayl-standard-4x', 'upscayl-lite-4x', 'RealESRGAN_General_WDN_x4_v3',
     '4x_NMKD-Siax_200k', 'realesrgan-x4plus', 'RealESRGAN_General_x4_v3', 'remacri-4x', 'ultrasharp-4x',
     'ultramix-balanced-4x',
-    '@Photos', 'high-fidelity-4x', '4xHFA2k', '4xLSDIR',
+    '@Photos', 'high-fidelity-4x', '4xHFA2k', '4xNomos2_otf_esrgan', '4xLSDIR',
     '@Compressed or noisy pictures', '4xLSDIRplusC', '4xLSDIRCompactC3', '4xNomos8kSC',
     '4x_NMKD-Superscale-SP_178000_G', 'uniscale_restore',
     '@Anime, cartoons and digital art', 'digital-art-4x', 'realesrgan-x4plus-anime',
@@ -1585,6 +1588,36 @@ function Add-Models([string]$Dir) {
     }
 }
 function Test-Custom([string]$Name) { $script:CustomModels -and $script:ModelDir[$Name] -eq $script:CustomModels -and -not $Desc.Contains($Name) }
+function Test-KnownModel([string]$Name) { $ModelOrder -contains $Name }
+# The headings of the model list, in order ($ModelOrder's groups and the pixel-art choices)
+$ModelGroups = 'General', 'Photos', 'Compressed or noisy pictures', 'Anime, cartoons and digital art', 'Pixel art'
+$OtherGroup = 'Other models'
+# A "Key: value" line from the <model>.txt next to a model (any case, first one wins)
+function Get-ModelInfo([string]$Name, [string]$Key) {
+    $d = $script:ModelDir[$Name]
+    if (-not $d -or $d -eq '-') { return '' }
+    $f = Join-Path $d "$Name.txt"
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return '' }
+    foreach ($l in [IO.File]::ReadAllLines($f)) { if ($l -match "^\s*$Key\s*:\s*(.*?)\s*$") { return $Matches[1] } }
+    return ''
+}
+# The heading for a model that isn't in $ModelOrder: the "group:" in its .txt (one of
+# $ModelGroups in any case, or a new heading), else the first match among words in its
+# name, else $OtherGroup
+function Get-ModelGroup([string]$Name) {
+    $g = Get-ModelInfo $Name 'group'
+    if ($g) {
+        foreach ($k in @($ModelGroups) + $OtherGroup) { if ($g -eq $k) { return $k } }
+        return $g
+    }
+    $n = $Name.ToLowerInvariant()
+    if ($n -match 'anime|cartoon|toon|manga|comic|illustr|drawing|digitalart|digital-art|digital_art') { return $ModelGroups[3] }
+    if ($n -match 'pixel') { return $ModelGroups[4] }
+    if ($n -match 'jpeg|jpg|compress|artifact|artefact|noise|h264|webp|deblock') { return $ModelGroups[2] }
+    if ($n -match 'photo|face|portrait|skin') { return $ModelGroups[1] }
+    if ($n -match 'general|sharp|universal') { return $ModelGroups[0] }
+    return $OtherGroup
+}
 function Test-Bundled { $script:Upscayl -and (Split-Path $script:Upscayl) -eq $BundleBin }
 # GPUs as upscayl-bin numbers them ("id name" per line): it lists them before failing on
 # the missing input.
@@ -1638,7 +1671,9 @@ function Show-Check {
     $ok = $true
     $builtin = @(); $app = @(); $custom = @()
     foreach ($m in $script:ModelList) {
-        $s = Get-ModelScale $m; $f = $m; if ($s -ne 4) { $f += " (${s}x)" }
+        $s = Get-ModelScale $m; $p = @(); if ($s -ne 4) { $p += "${s}x" }
+        if (-not (Test-KnownModel $m)) { $p += "listed under $(Get-ModelGroup $m)" }
+        $f = $m; if ($p) { $f += " ($($p -join ', '))" }
         if ($script:ModelDir[$m] -eq $script:Models) { $builtin += $f }
         elseif ($script:ModelDir[$m] -eq $script:AppModels) { $app += $f }
         else { $custom += $f }
@@ -1657,7 +1692,7 @@ function Show-Check {
     elseif (-not (Test-Path -LiteralPath $script:CustomModels -PathType Container)) { Write-Host "Custom models:  $script:CustomModels (from $src) is missing" }
     else {
         Write-Host "Custom models:  $script:CustomModels (from $src)"
-        Write-Host "                $(if ($custom) { $custom -join ' ' } else { 'no usable .param/.bin pairs' })"
+        if ($custom) { foreach ($c in $custom) { Write-Host "                $c" } } else { Write-Host '                no usable .param/.bin pairs' }
     }
     if ($script:Upscayl -and $script:Models) {
         Write-Host 'GPUs:'
@@ -1969,9 +2004,28 @@ function Invoke-Main {
         }
 
         # Every model under a heading for its group; a heading can't stay selected, but if it
-        # were, it would mean the first model under it
+        # were, it would mean the first model under it. Other models follow a group's own
+        # (Get-ModelGroup); new headings come before $OtherGroup.
+        $extra = @{}; $extraGroups = @()
+        foreach ($m in $script:ModelList) {
+            if (Test-KnownModel $m) { continue }
+            $g = Get-ModelGroup $m
+            if (-not $extra.Contains($g)) { $extra[$g] = @(); $extraGroups += $g }
+            $extra[$g] += $m
+        }
+        $order = @(); $group = ''
+        foreach ($m in @($ModelOrder) + @("@$($ModelGroups[4])", $Restore, $Nearest, '@')) {
+            if (-not $m.StartsWith('@')) { $order += $m; continue }
+            if ($group -and $extra.Contains($group)) { $order += $extra[$group] }
+            $group = $m.Substring(1); if ($group) { $order += $m }
+        }
+        foreach ($g in $extraGroups) {
+            if ((@($ModelGroups) + $OtherGroup) -contains $g) { continue }
+            $order += "@$g"; $order += $extra[$g]
+        }
+        $order += "@$OtherGroup"; if ($extra.Contains($OtherGroup)) { $order += $extra[$OtherGroup] }
         $modelValues = @(); $modelItems = @(); $modelHeads = @(); $group = ''
-        foreach ($m in @($ModelOrder) + @('@Pixel art (no AI)', $Restore, $Nearest, '@Other models') + @($script:ModelList)) {
+        foreach ($m in $order) {
             if ($m.StartsWith('@')) { $group = $m.Substring(1); continue }
             if (-not $script:ModelDir.Contains($m) -or $m -eq $Convert -or $modelValues -contains $m) { continue }
             if ($group) { $modelHeads += $modelItems.Count; $modelValues += $m; $modelItems += "-- $group --"; $group = '' }
@@ -1979,8 +2033,9 @@ function Invoke-Main {
             elseif ($m -eq $Restore) { $item = "$m - $RestoreDesc" }
             elseif ($Desc.Contains($m)) { $item = "$m - $($Desc[$m])" }
             else {
-                $item = $m; if (Test-Custom $m) { $item += ' - Custom model' }
-                $s = Get-ModelScale $m; if ($s -ne 4) { $item += $(if (Test-Custom $m) { ', ' } else { ' - ' }) + "$s$x" }
+                $item = $m; $d = Get-ModelInfo $m 'description'
+                if ($d) { $item += " - $d" } elseif (Test-Custom $m) { $item += ' - Custom model' }
+                $s = Get-ModelScale $m; if ($s -ne 4) { $item += $(if ($item -ne $m) { ', ' } else { ' - ' }) + "$s$x" }
             }
             $modelValues += $m; $modelItems += $item
         }

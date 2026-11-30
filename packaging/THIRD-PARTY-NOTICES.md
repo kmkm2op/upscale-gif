@@ -38,8 +38,11 @@ release.
 ## Models (in `models`)
 
 The models are in ncnn format, as converted and distributed by the Upscayl project
-(https://github.com/upscayl/upscayl and https://github.com/upscayl/custom-models). They are
-unmodified otherwise. License texts: `licenses/models-*.txt` and
+(https://github.com/upscayl/upscayl and https://github.com/upscayl/custom-models), except
+4xNomos2_otf_esrgan, as converted and distributed by its author
+(https://github.com/Phhofm/models/releases/tag/4xNomos2_otf_esrgan, the fp16 files). They are
+unmodified otherwise, except that in 4xNomos2_otf_esrgan.param the clamp to 0-1 on the last
+layer was removed (Upscayl's upscaler crashes on it; the output is clamped when saved). License texts: `licenses/models-*.txt` and
 `licenses/Real-ESRGAN-models-BSD-3-Clause.txt`.
 
 | File name | Model | Author | License |
@@ -54,6 +57,7 @@ unmodified otherwise. License texts: `licenses/models-*.txt` and
 | 4xLSDIRCompactC3 | 4xLSDIRCompactC3 | Philip Hofmann (Helaman) | CC BY 4.0 |
 | 4xLSDIRplusC | 4xLSDIRplusC | Philip Hofmann (Helaman) | CC BY 4.0 |
 | 4xNomos8kSC | 4xNomos8kSC | Philip Hofmann (Helaman) | CC BY 4.0 |
+| 4xNomos2_otf_esrgan | 4xNomos2_otf_esrgan | Philip Hofmann (Phhofm) | CC BY 4.0 |
 | 4x_NMKD-Siax_200k | 4x-NMKD-Siax-CX | Nmkd | WTFPL |
 | 4x_NMKD-Superscale-SP_178000_G | 4x-NMKD-Superscale | Nmkd | WTFPL |
 | ultrasharp-4x | 4x-UltraSharp | Kim2091 | CC BY-NC-SA 4.0 |
