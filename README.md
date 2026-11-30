@@ -60,7 +60,16 @@ always lossless.
 | avif | CRF 20 | CRF 9 | up to CRF 63 |
 | jpg | q 7 | q 1 | up to q 31 |
 | webp | quality 80 | lossless | quality = the percentage |
-| gif | 256 colours, smooth dither | 256 colours, smooth dither | ordered dither below 80% (about half the size for video and AI output, slight banding), and fewer colours |
+| gif | 256 colours, smooth dither, hold 4 | 256 colours, smooth dither, exact | ordered dither, hold up to 20, fewer colours |
+
+GIF stores a pixel that hasn't changed since the previous frame almost for free, but AI
+upscaling redraws still areas a little differently in every frame (and video has noise), so
+little stays the same. Below 100%, a pixel within a few levels of the previous frame's keeps
+that frame's colour (the *hold*: 4 levels at 80%, up to 20). AI-upscaled anime then often
+comes out a third of the size. Below 80%, an ordered dither replaces the smooth (error
+diffusion) one, which spreads every change into the still pixels around it: video often
+comes out a fifth of the size, with a fine pattern and a little banding. Pixel art is
+always exact.
 
 Temporary frames go to `~/.cache/upscale-gif.XXXXXX` (or `$XDG_CACHE_HOME`), not `/tmp`,
 because they can take several GB. That folder is deleted when the script exits.

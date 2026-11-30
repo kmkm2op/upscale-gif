@@ -1756,10 +1756,13 @@ frame() {
     local p=$scaled/$(printf %06d "$1").png
     printf "file '%s'\noption framerate 90000\n" "${p//\'/\'\\\'\'}"
 }
-for i in "${!durations[@]}"; do
-    frame $((i + 1)); printf "duration %s\n" "${durations[$i]}"
-done >"$list"
-[[ $format =~ ^(gif|webp)$ ]] || frame "$count" >>"$list"
+write_list() {
+    for i in "${!durations[@]}"; do
+        frame $((i + 1)); printf "duration %s\n" "${durations[$i]}"
+    done >"$list"
+    [[ $format =~ ^(gif|webp)$ ]] || frame "$count" >>"$list"
+}
+write_list
 final_delay=$(awk -v d="${durations[count - 1]}" 'BEGIN { printf "%d", d * 100 + 0.5 }')
 total_ms=$(printf '%s\n' "${durations[@]}" | awk '{ s += $1 } END { printf "%d", s * 1000 + 0.5 }')
 
@@ -1815,16 +1818,53 @@ crf_vp9=$(qmap 63 0.5625 0 63)     # 80 -> 18
 crf_aom=$(qmap 63 0.5375 0 63)     # 80 -> 20
 q_jpeg=$(qmap 31 0.3 1 31)         # 80 -> 7 (ffmpeg's 1-31 scale, lower is better)
 gif_colors=$(qmap 0 -3.2 2 256)    # 80 and up -> 256
-# Below 80, GIFs also get an ordered dither instead of error diffusion: its fixed pattern
-# compresses far better (about half the size for video and AI output), with a little banding
+# GIF stores a pixel that hasn't changed since the last frame almost for free, but AI
+# upscaling redraws still areas slightly differently every frame, and video noise does
+# the same. So below 100, a pixel within a few levels of the previous frame's (4 at 80,
+# up to 20 at 0) keeps that frame's colour: AI output often ends up a third of the size.
+# Pixel art is left exact.
+hold=$(qmap 20 0.2 0 20)    # 80 -> 4
+(( count > 1 && ! nearest )) && [[ $format == gif ]] || hold=0
+# Error diffusion also spreads every change into the still pixels around it; below 80 an
+# ordered dither keeps still pixels the same (video often a fifth of the size), at the cost
+# of a fine pattern and a little banding
 (( nearest || quality >= 80 )) || dither=bayer:bayer_scale=3
 webp_opts=(-quality "$quality"); (( quality < 100 && ! nearest )) || webp_opts=(-lossless 1 -quality 100)
 single=(); (( ! still )) || single=(-frames:v 1)   # a still AVIF, not a one-frame animation
+# Each frame at the output size, with the pixels within $hold levels of the previous
+# (already steadied) frame taken from it. Exact: the masks are 0 or 255, applied with and/or.
+count_held() { count_files "$work/held"; }
+hold_frames() {
+    local i f o prev="" t="if(gt(abs(x-y)\,$hold)\,255\,0)" g
+    g="[0:v]$resize,format=gbrap,split[n1][n2];[1:v]format=gbrap,split[p1][p2];"
+    g+="[n1][p1]lut2=c0=$t:c1=$t:c2=$t:c3=$t,extractplanes=g+b+r+a[g][b][r][a];"
+    g+="[g][b]blend=all_mode=lighten[m1];[m1][r]blend=all_mode=lighten[m2];[m2][a]blend=all_mode=lighten,split=4[q0][q1][q2][q3];"
+    g+="[q0][q1][q2][q3]mergeplanes=format=gbrap:map0s=0:map1s=1:map2s=2:map3s=3:map1p=0:map2p=0:map3p=0,split[ma][mb];"
+    g+="[mb]lut=c0=255-val:c1=255-val:c2=255-val:c3=255-val[mi];"
+    g+="[n2][ma]blend=all_mode=and[x];[p2][mi]blend=all_mode=and[y];[x][y]blend=all_mode=or,format=rgba"
+    for ((i = 1; i <= count; i++)); do
+        f=$scaled/$(printf %06d "$i").png o=$work/held/$(printf %06d "$i").png
+        if [[ -z $prev ]]; then
+            ffmpeg -nostdin -v error -i "$f" -vf "$resize,format=rgba" -compression_level 1 "$o" || return 1
+        else
+            ffmpeg -nostdin -v error -i "$f" -i "$prev" -filter_complex "$g" -compression_level 1 "$o" || return 1
+        fi
+        prev=$o
+    done
+}
 # GIF output only appears at the end (the palette needs every frame first)
 encode() {
     watch "$enc_from" 100 "Encoding $format, frame %d of %d" count_encoded eta-started - -- "$@" \
         || die "ffmpeg could not encode $format$(ram_hint)"
 }
+if (( hold )); then
+    mkdir "$work/held"
+    mid=$(( (enc_from + 100) / 2 ))
+    watch "$enc_from" "$mid" "Preparing frame %d of %d" count_held - - -- hold_frames \
+        || die "ffmpeg could not prepare the frames$(ram_hint)"
+    scaled=$work/held enc_from=$mid
+    write_list
+fi
 case $format in
     gif)
         encode ffmpeg "${in[@]}" -fps_mode vfr -filter_complex \

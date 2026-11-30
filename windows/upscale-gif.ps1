@@ -2405,13 +2405,17 @@ function Invoke-Main {
             $p = (Join-Path $upscaled ('{0:D6}.png' -f $n)).Replace('\', '/').Replace("'", "'\''")
             [void]$sb.Append("file '$p'`noption framerate 90000`n")
         }
-        for ($i = 0; $i -lt $count; $i++) {
-            & $frame ($i + 1)
-            [void]$sb.Append("duration $(Num $durations[$i])`n")
-        }
-        if ($format -notmatch '^(gif|webp)$') { & $frame $count }
         $list = Join-Path $work 'frames.txt'
-        [IO.File]::WriteAllText($list, $sb.ToString(), (New-Object Text.UTF8Encoding $false))
+        $writeList = {
+            [void]$sb.Clear()
+            for ($i = 0; $i -lt $count; $i++) {
+                & $frame ($i + 1)
+                [void]$sb.Append("duration $(Num $durations[$i])`n")
+            }
+            if ($format -notmatch '^(gif|webp)$') { & $frame $count }
+            [IO.File]::WriteAllText($list, $sb.ToString(), (New-Object Text.UTF8Encoding $false))
+        }
+        & $writeList
         $finalDelay = [string][long][math]::Round($durations[$count - 1] * 100, [MidpointRounding]::AwayFromZero)
 
         Write-Host "Encoding $format..."
@@ -2440,9 +2444,45 @@ function Invoke-Main {
         $qmap = { param($a, $b, $lo, $hi) [int][math]::Min($hi, [math]::Max($lo, [math]::Floor($a - $q * $b + 0.5))) }
         $crfX264 = & $qmap 51 0.4375 0 51; $crfVp9 = & $qmap 63 0.5625 0 63; $crfAom = & $qmap 63 0.5375 0 63
         $qJpeg = & $qmap 31 0.3 1 31; $gifColors = & $qmap 0 -3.2 2 256
-        # Below 80, GIFs also get an ordered dither instead of error diffusion: its fixed pattern
-        # compresses far better (about half the size for video and AI output), with a little banding
+        # GIF stores a pixel that hasn't changed since the last frame almost for free, but AI
+        # upscaling redraws still areas slightly differently every frame, and video noise does
+        # the same. So below 100, a pixel within a few levels of the previous frame's (4 at 80,
+        # up to 20 at 0) keeps that frame's colour: AI output often ends up a third of the size.
+        # Pixel art is left exact.
+        $hold = & $qmap 20 0.2 0 20   # 80 -> 4
+        if ($count -lt 2 -or $nearestMode -or $format -ne 'gif') { $hold = 0 }
+        # Error diffusion also spreads every change into the still pixels around it; below 80 an
+        # ordered dither keeps still pixels the same (video often a fifth of the size), at the cost
+        # of a fine pattern and a little banding
         if (-not $nearestMode -and $q -lt 80) { $dither = 'bayer:bayer_scale=3' }
+        if ($hold) {
+            # Each frame at the output size, with the pixels within $hold levels of the previous
+            # (already steadied) frame taken from it. Exact: the masks are 0 or 255, applied with and/or.
+            $held = Join-Path $work 'held'
+            [void](New-Item -ItemType Directory -Path $held)
+            $t = "if(gt(abs(x-y)\,$hold)\,255\,0)"
+            $g = "[0:v]$resize,format=gbrap,split[n1][n2];[1:v]format=gbrap,split[p1][p2];" +
+                "[n1][p1]lut2=c0=${t}:c1=${t}:c2=${t}:c3=$t,extractplanes=g+b+r+a[g][b][r][a];" +
+                "[g][b]blend=all_mode=lighten[m1];[m1][r]blend=all_mode=lighten[m2];[m2][a]blend=all_mode=lighten,split=4[q0][q1][q2][q3];" +
+                "[q0][q1][q2][q3]mergeplanes=format=gbrap:map0s=0:map1s=1:map2s=2:map3s=3:map1p=0:map2p=0:map3p=0,split[ma][mb];" +
+                "[mb]lut=c0=255-val:c1=255-val:c2=255-val:c3=255-val[mi];" +
+                "[n2][ma]blend=all_mode=and[x];[p2][mi]blend=all_mode=and[y];[x][y]blend=all_mode=or,format=rgba"
+            $mid = [int][math]::Floor(($encFrom + 100) / 2)
+            $w = New-Watch $encFrom $mid 'Preparing frame {0} of {1}' $count -Dir $held
+            $prev = $null
+            for ($i = 1; $i -le $count; $i++) {
+                if ($script:ProgressWindow) { [Windows.Forms.Application]::DoEvents() }
+                if ($script:Cancelled) { Fail 'cancelled' }
+                Update-Watch $w
+                $f = Join-Path $upscaled ('{0:D6}.png' -f $i); $o = Join-Path $held ('{0:D6}.png' -f $i)
+                $a = if ($prev) { @('-nostdin', '-v', 'error', '-i', $f, '-i', $prev, '-filter_complex', $g, '-compression_level', '1', $o) }
+                else { @('-nostdin', '-v', 'error', '-i', $f, '-vf', "$resize,format=rgba", '-compression_level', '1', $o) }
+                if ((Invoke-Tool $script:FFmpeg $a).Code -ne 0) { Fail 'ffmpeg could not prepare the frames' }
+                $prev = $o
+            }
+            $upscaled = $held; $encFrom = $mid
+            & $writeList
+        }
         $webpOpts = if ($q -lt 100 -and -not $nearestMode) { @('-quality', "$q") } else { @('-lossless', '1', '-quality', '100') }
         $single = if ($still) { @('-frames:v', '1') } else { @() }   # a still AVIF, not a one-frame animation
         switch ($format) {
