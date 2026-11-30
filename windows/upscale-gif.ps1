@@ -76,13 +76,16 @@ $Desc = @{
     'realesrgan-x4plus-anime' = 'Digital art, anime, cartoons'
     '4xHFA2k' = 'Photos, keeps fine detail'
 }
-# Order of the model list, and the default (the first one available)
-$ModelOrder = 'upscayl-standard-4x', 'upscayl-lite-4x', 'digital-art-4x', 'high-fidelity-4x',
-    'realesr-animevideov3-x4', 'realesr-animevideov3-x3', 'realesr-animevideov3-x2',
-    'RealESRGAN_General_WDN_x4_v3', '4x_NMKD-Siax_200k', '4xLSDIR', '4xLSDIRplusC',
-    '4xLSDIRCompactC3', '4xNomos8kSC', '4x_NMKD-Superscale-SP_178000_G', 'remacri-4x',
-    'ultrasharp-4x', 'ultramix-balanced-4x', 'uniscale_restore', 'realesrgan-x4plus',
-    'RealESRGAN_General_x4_v3', 'realesrgan-x4plus-anime', '4xHFA2k'
+# Order of the model list, grouped by what they're good for ('@' starts a group), and the
+# default (the first model available). The pixel-art choices are added to their group below.
+$ModelOrder = '@General', 'upscayl-standard-4x', 'upscayl-lite-4x', 'RealESRGAN_General_WDN_x4_v3',
+    '4x_NMKD-Siax_200k', 'realesrgan-x4plus', 'RealESRGAN_General_x4_v3', 'remacri-4x', 'ultrasharp-4x',
+    'ultramix-balanced-4x',
+    '@Photos', 'high-fidelity-4x', '4xHFA2k', '4xLSDIR',
+    '@Compressed or noisy pictures', '4xLSDIRplusC', '4xLSDIRCompactC3', '4xNomos8kSC',
+    '4x_NMKD-Superscale-SP_178000_G', 'uniscale_restore',
+    '@Anime, cartoons and digital art', 'digital-art-4x', 'realesrgan-x4plus-anime',
+    'realesr-animevideov3-x4', 'realesr-animevideov3-x3', 'realesr-animevideov3-x2'
 # Not AI models: plain nearest-neighbour scaling, which keeps pixel art's hard edges, and the
 # same after bringing pixel art that was already enlarged back to its own pixels
 $Nearest = 'nearest'
@@ -238,7 +241,18 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
             $c = New-Object Windows.Forms.ComboBox
             $c.DropDownStyle = 'DropDownList'; $c.MaxDropDownItems = 15
             foreach ($item in $f.Items) { [void]$c.Items.Add($item) }
-            $c.SelectedIndex = 0
+            $c.SelectedIndex = if ($f.ContainsKey('Selected')) { $f.Selected } else { 0 }
+            if ($f.ContainsKey('Headers') -and $f.Headers) {
+                # Group headings: choosing one selects the first model under it, but the arrow
+                # key up skips to the model above it
+                $skip = @{ Box = $c; Heads = @($f.Headers); Prev = $c.SelectedIndex }
+                $c.Add_SelectedIndexChanged({
+                    $i = $skip.Box.SelectedIndex
+                    if ($skip.Heads -contains $i) {
+                        $skip.Box.SelectedIndex = if ($i -eq $skip.Prev - 1 -and $i -gt 0) { $i - 1 } else { $i + 1 }
+                    } else { $skip.Prev = $i }
+                }.GetNewClosure())
+            }
         } else {
             $c = New-Object Windows.Forms.TextBox
         }
@@ -1954,9 +1968,13 @@ function Invoke-Main {
             $taskValues += $t
         }
 
-        $modelValues = @(); $modelItems = @()
-        foreach ($m in @($last.model) + @($ModelOrder) + @($Restore, $Nearest) + @($script:ModelList)) {
-            if (-not $m -or -not $script:ModelDir.Contains($m) -or $m -eq $Convert -or $modelValues -contains $m) { continue }
+        # Every model under a heading for its group; a heading can't stay selected, but if it
+        # were, it would mean the first model under it
+        $modelValues = @(); $modelItems = @(); $modelHeads = @(); $group = ''
+        foreach ($m in @($ModelOrder) + @('@Pixel art (no AI)', $Restore, $Nearest, '@Other models') + @($script:ModelList)) {
+            if ($m.StartsWith('@')) { $group = $m.Substring(1); continue }
+            if (-not $script:ModelDir.Contains($m) -or $m -eq $Convert -or $modelValues -contains $m) { continue }
+            if ($group) { $modelHeads += $modelItems.Count; $modelValues += $m; $modelItems += "-- $group --"; $group = '' }
             if ($m -eq $Nearest) { $item = "$m - $NearestDesc" }
             elseif ($m -eq $Restore) { $item = "$m - $RestoreDesc" }
             elseif ($Desc.Contains($m)) { $item = "$m - $($Desc[$m])" }
@@ -2019,7 +2037,9 @@ function Invoke-Main {
         # Convert greys out what only upscaling uses
         if (-not $model) {
             $fields += @{ Label = 'Task'; Items = $taskItems; Convert = [array]::IndexOf($taskValues, 'convert') }; $keys += 'task'
-            $fields += @{ Label = 'Model'; Items = $modelItems; UpscaleOnly = $true }; $keys += 'model'
+            # (the last-used model is selected; item 0 is always a heading)
+            $modelSel = [array]::LastIndexOf($modelValues, $last.model); if ($modelSel -lt 1) { $modelSel = 1 }
+            $fields += @{ Label = 'Model'; Items = $modelItems; UpscaleOnly = $true; Headers = $modelHeads; Selected = $modelSel }; $keys += 'model'
         }
         if ($askSize) {
             $fields += @{ Label = 'Output size'; Items = $sizeItems; UpscaleOnly = $true }; $keys += 'size'

@@ -144,7 +144,9 @@ Anything you don't give on the command line is asked for:
 - No model, size or format: a settings window opens. It shows the source size, frame count,
   duration, fps and the temporary space needed. Its first choice, **Task**, is *Upscale* or
   *Convert* (change the format only, at the same size and without AI; the model and size
-  choices are then not used). The size list offers 2×/3×/4×,
+  choices are then not used). The model list is grouped by use: General, Photos, Compressed or
+  noisy pictures, Anime, cartoons and digital art, Pixel art, and Other models (your custom
+  ones); choosing a group's heading picks its first model. The size list offers 2×/3×/4×,
   720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, and with more than one
   GPU, which GPU to use.
 
@@ -180,21 +182,25 @@ The packages include Upscayl's built-in models and its
 
 | Model | Good for | License |
 |---|---|---|
+| **General** | | |
 | `upscayl-standard-4x` | General purpose (the default) | BSD-3-Clause |
 | `upscayl-lite-4x` | General purpose, faster | BSD-3-Clause |
-| `digital-art-4x` | Digital art, anime, cartoons | BSD-3-Clause |
-| `high-fidelity-4x` | Photos, keeps fine detail | CC BY 4.0 |
-| `realesr-animevideov3-x4`, `-x3`, `-x2` | Anime and cartoon video, fastest | BSD-3-Clause |
 | `RealESRGAN_General_WDN_x4_v3` | General purpose, fast, less smoothing | BSD-3-Clause |
 | `4x_NMKD-Siax_200k` | General purpose, clean or lightly compressed | WTFPL |
-| `4xLSDIR` | Photos, clean sources | CC BY 4.0 |
-| `4xLSDIRplusC`, `4xLSDIRCompactC3` | Photos with JPEG artifacts (C3 is faster) | CC BY 4.0 |
-| `4xNomos8kSC` | Photos with JPEG artifacts or blur | CC BY 4.0 |
-| `4x_NMKD-Superscale-SP_178000_G` | Photos with noise and artifacts | WTFPL |
 | `remacri-4x` | Natural and sharp | CC BY-NC-SA 4.0 |
 | `ultrasharp-4x` | Very sharp | CC BY-NC-SA 4.0 |
 | `ultramix-balanced-4x` | Balance of sharp and smooth | CC BY-NC-SA 4.0 |
+| **Photos** | | |
+| `high-fidelity-4x` | Photos, keeps fine detail | CC BY 4.0 |
+| `4xLSDIR` | Photos, clean sources | CC BY 4.0 |
+| **Compressed or noisy pictures** | | |
+| `4xLSDIRplusC`, `4xLSDIRCompactC3` | Photos with JPEG artifacts (C3 is faster) | CC BY 4.0 |
+| `4xNomos8kSC` | Photos with JPEG artifacts or blur | CC BY 4.0 |
+| `4x_NMKD-Superscale-SP_178000_G` | Photos with noise and artifacts | WTFPL |
 | `uniscale_restore` | Heavily compressed or noisy images | CC BY-NC-SA 4.0 |
+| **Anime, cartoons and digital art** | | |
+| `digital-art-4x` | Digital art, anime, cartoons | BSD-3-Clause |
+| `realesr-animevideov3-x4`, `-x3`, `-x2` | Anime and cartoon video, fastest | BSD-3-Clause |
 
 The four CC BY-NC-SA models may only be used for non-commercial purposes; the model list
 marks them. Authors and details are in

@@ -67,13 +67,16 @@ declare -A DESC=(
     [realesrgan-x4plus-anime]="Digital art, anime, cartoons"
     [4xHFA2k]="Photos, keeps fine detail"
 )
-# Order of the model list, and the default (the first one available)
-MODEL_ORDER=(upscayl-standard-4x upscayl-lite-4x digital-art-4x high-fidelity-4x
-    realesr-animevideov3-x4 realesr-animevideov3-x3 realesr-animevideov3-x2
-    RealESRGAN_General_WDN_x4_v3 4x_NMKD-Siax_200k 4xLSDIR 4xLSDIRplusC 4xLSDIRCompactC3
-    4xNomos8kSC 4x_NMKD-Superscale-SP_178000_G remacri-4x ultrasharp-4x ultramix-balanced-4x
-    uniscale_restore realesrgan-x4plus RealESRGAN_General_x4_v3 realesrgan-x4plus-anime
-    4xHFA2k)
+# Order of the model list, grouped by what they're good for ("@" starts a group), and the
+# default (the first model available). The pixel-art choices are added to their group below.
+MODEL_ORDER=("@General" upscayl-standard-4x upscayl-lite-4x RealESRGAN_General_WDN_x4_v3
+    4x_NMKD-Siax_200k realesrgan-x4plus RealESRGAN_General_x4_v3 remacri-4x ultrasharp-4x
+    ultramix-balanced-4x
+    "@Photos" high-fidelity-4x 4xHFA2k 4xLSDIR
+    "@Compressed or noisy pictures" 4xLSDIRplusC 4xLSDIRCompactC3 4xNomos8kSC
+    4x_NMKD-Superscale-SP_178000_G uniscale_restore
+    "@Anime, cartoons and digital art" digital-art-4x realesrgan-x4plus-anime
+    realesr-animevideov3-x4 realesr-animevideov3-x3 realesr-animevideov3-x2)
 # Not AI models: plain nearest-neighbour scaling, which keeps pixel art's hard edges, and the
 # same after bringing pixel art that was already enlarged back to its own pixels
 NEAREST=nearest
@@ -83,6 +86,8 @@ RESTORE_DESC="Pixel art restore: redraws enlarged or blurry pixel art on its own
 # No upscaling at all, only a change of format: the Convert task
 CONVERT=none
 no_ai() { [[ $1 == "$NEAREST" || $1 == "$RESTORE" || $1 == "$CONVERT" ]]; }
+# Start of a group heading in the model list
+MODEL_HEAD="── "
 declare -A FMT_DESC=(
     [gif]="GIF" [webm]="WebM (VP9, keeps transparency and audio)"
     [avif]="AVIF (AV1, keeps transparency)" [mp4]="MP4 (H.264, keeps audio, no transparency)"
@@ -1238,9 +1243,14 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
         [[ " ${task_items[*]} " == *" $item "* ]] || task_items+=("$item")
     done
 
-    model_items=()
-    for m in "$last_model" "${MODEL_ORDER[@]}" "$RESTORE" "$NEAREST" "${MODEL_LIST[@]}"; do
-        [[ -n $m && -n ${MODEL_DIR[$m]:-} && $m != "$CONVERT" ]] || continue
+    # Every model under a heading for its group (choosing a heading means the first model
+    # under it), and before them the last-used one, as zenity selects the first item
+    model_items=() group="" seen=" "
+    for m in "${MODEL_ORDER[@]}" "@Pixel art (no AI)" "$RESTORE" "$NEAREST" "@Other models" "${MODEL_LIST[@]}"; do
+        [[ $m != @* ]] || { group=${m#@}; continue; }
+        [[ -n ${MODEL_DIR[$m]:-} && $m != "$CONVERT" && $seen != *" $m "* ]] || continue
+        seen+="$m "
+        [[ -z $group ]] || model_items+=("$MODEL_HEAD$group ──"); group=""
         if [[ $m == "$NEAREST" ]]; then
             item="$m — $NEAREST_DESC"
         elif [[ $m == "$RESTORE" ]]; then
@@ -1254,8 +1264,11 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
                 item+="$(model_scale "$m")×"
             fi
         fi
-        [[ " ${model_items[*]} " == *" $item "* ]] || model_items+=("$item")
+        model_items+=("$item")
     done
+    item=${model_items[1]}
+    for i in "${model_items[@]}"; do [[ ${i%% —*} != "$last_model" ]] || item=$i; done
+    model_items=("$item" "${model_items[@]}")
 
     size_items=()
     for f in 4 3 2; do
@@ -1375,6 +1388,10 @@ Leave empty to use <i>Output size</i>.</small>"
     if [[ -n ${answer[task]+set} ]]; then
         t=${answer[task]:-${task_items[0]}}; [[ $t == Convert* ]] && last_task=convert || last_task=upscale
         [[ $last_task != convert ]] || model=$CONVERT
+    fi
+    if [[ $f_model == "$MODEL_HEAD"* ]]; then
+        for i in "${!model_items[@]}"; do [[ ${model_items[$i]} != "$f_model" ]] || { f_model=${model_items[$((i + 1))]:-}; break; }; done
+        [[ $f_model != "$MODEL_HEAD"* ]] || f_model=""
     fi
     [[ -n $model ]] || model=${f_model%% —*}
     [[ -n $model ]] || model=${model_items[0]%% —*}
