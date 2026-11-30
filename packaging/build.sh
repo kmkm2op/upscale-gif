@@ -133,6 +133,7 @@ build_ffmpeg() {
     unpack "$DL/ffmpeg-9.1.tar.xz" "$s/ffmpeg"
     local filters=buffer,buffersink,abuffer,abuffersink,format,aformat,null,anull,copy,scale,setsar,split,palettegen
     filters+=,paletteuse,alphamerge,alphaextract,premultiply,aresample,atrim,trim,setpts,asetpts,color,overlay,crop,pad,select
+    filters+=,lut,lut2,extractplanes,mergeplanes,blend
     (cd "$s/ffmpeg" && ./configure --prefix="$p" "${ff[@]}" --pkg-config=pkg-config --pkg-config-flags=--static \
         --extra-cflags="-I$p/include" --extra-ldflags="-L$p/lib" --extra-libs="-lpthread -lm" \
         --enable-gpl --enable-static --disable-shared --disable-autodetect --disable-debug --disable-doc \
@@ -189,10 +190,23 @@ open(sys.argv[3], "wb").write(z.read(m))
 PY
 }
 
+# Every filter the scripts use must be in the ffmpeg build above; a missing one only shows
+# when that code path runs. Keep this list in step with the scripts' filter strings.
+check_filters() {   # check_filters FFMPEG
+    local f have missing=()
+    have=" $("$1" -hide_banner -filters 2>/dev/null | awk '{ printf "%s ", $2 }') "
+    for f in alphaextract alphamerge blend color crop extractplanes format lut lut2 mergeplanes \
+            overlay pad palettegen paletteuse premultiply scale select setsar split; do
+        [[ $have == *" $f "* ]] || missing+=("$f")
+    done
+    (( ${#missing[@]} == 0 )) || { echo "the bundled ffmpeg lacks filters: ${missing[*]}" >&2; exit 1; }
+}
+
 package_linux() {
     local name=upscale-gif-$VERSION-linux-x86_64 d
     d=$CACHE/pkg/$name; rm -rf "$d"; mkdir -p "$d/bin"
     log "Packaging $name"
+    check_filters "$CACHE/linux/prefix/bin/ffmpeg"
     install -m755 "$ROOT/upscale-gif" "$d/upscale-gif"
     install -m755 "$HERE/linux/install.sh" "$d/install.sh"
     cp "$HERE/linux/README.txt" "$d/README.txt"
