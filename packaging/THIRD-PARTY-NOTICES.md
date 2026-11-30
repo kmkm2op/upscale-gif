@@ -51,7 +51,7 @@ layer was removed (Upscayl's upscaler crashes on it; the output is clamped when 
 | upscayl-lite-4x | realesr-general-x4v3 | Xintao Wang (Real-ESRGAN) | BSD-3-Clause |
 | digital-art-4x | RealESRGAN_x4plus_anime_6B | Xintao Wang (Real-ESRGAN) | BSD-3-Clause |
 | RealESRGAN_General_WDN_x4_v3 | realesr-general-wdn-x4v3 | Xintao Wang (Real-ESRGAN) | BSD-3-Clause |
-| realesr-animevideov3-x2, -x3, -x4 | realesr-animevideov3 | Xintao Wang (Real-ESRGAN) | BSD-3-Clause |
+| realesr-animevideov3-x4 | realesr-animevideov3 | Xintao Wang (Real-ESRGAN) | BSD-3-Clause |
 | high-fidelity-4x | 4xHFA2k | Philip Hofmann (Helaman) | CC BY 4.0 |
 | 4xLSDIR | 4xLSDIR | Philip Hofmann (Helaman) | CC BY 4.0 |
 | 4xLSDIRCompactC3 | 4xLSDIRCompactC3 | Philip Hofmann (Helaman) | CC BY 4.0 |

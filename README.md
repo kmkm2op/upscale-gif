@@ -188,7 +188,7 @@ just enlarges the image.
 
 The packages include Upscayl's built-in models, its
 [custom models](https://github.com/upscayl/custom-models) collection and one photo model
-from [Phhofm](https://github.com/Phhofm/models), 19 in all:
+from [Phhofm](https://github.com/Phhofm/models), 17 in all:
 
 | Model | Good for | License |
 |---|---|---|
@@ -211,7 +211,7 @@ from [Phhofm](https://github.com/Phhofm/models), 19 in all:
 | `uniscale_restore` | Heavily compressed or noisy images | CC BY-NC-SA 4.0 |
 | **Anime, cartoons and digital art** | | |
 | `digital-art-4x` | Digital art, anime, cartoons | BSD-3-Clause |
-| `realesr-animevideov3-x4`, `-x3`, `-x2` | Anime and cartoon video, fastest | BSD-3-Clause |
+| `realesr-animevideov3-x4` | Anime and cartoon video, fastest | BSD-3-Clause |
 
 The four CC BY-NC-SA models may only be used for non-commercial purposes; the model list
 marks them. Authors and details are in
