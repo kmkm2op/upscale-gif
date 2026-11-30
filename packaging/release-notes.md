@@ -1,3 +1,23 @@
+## What's new in 0.3.0
+
+- **Smaller GIFs:** AI upscaling redraws still areas slightly differently in every frame,
+  which GIF compresses badly. Below quality 100, pixels that barely change (within 4 colour
+  levels at the default 80%) now keep the previous frame's colour: AI-upscaled anime GIFs
+  came out about a third of the size, looking the same. Below 80%, an ordered dither is used
+  as well: game footage at 70% came out about half the size. Quality 100 is unchanged.
+- **Model list grouped by use:** General, Photos, Compressed or noisy pictures, Anime,
+  cartoons and digital art, Pixel art, and Other models, each under a heading.
+- **Custom models under the right heading:** chosen by a word in the model's name, or by a
+  `group:` line in a `<model>.txt` next to it (which can also set its description).
+  `upscale-gif -c` shows where each one goes.
+- **New photo model, 4xNomos2_otf_esrgan** (CC BY 4.0): for old or worn photos, reducing
+  grain, blur and JPEG damage while keeping faces natural. Use it with *1× (original
+  size)* to restore without enlarging.
+- **Fewer, better models:** removed models that another one does as well or better:
+  realesr-animevideov3-x2/-x3 (the x4 model with a shrink), 4xLSDIRplusC (4xLSDIRCompactC3
+  looks alike and is 9× faster), 4x_NMKD-Superscale-SP and uniscale_restore. The download
+  is about 130 MB smaller.
+
 ## What's new in 0.2.0
 
 - **Upscale or Convert:** the settings window now starts with a *Task* choice. *Convert*
