@@ -60,7 +60,7 @@ always lossless.
 | avif | CRF 20 | CRF 9 | up to CRF 63 |
 | jpg | q 7 | q 1 | up to q 31 |
 | webp | quality 80 | lossless | quality = the percentage |
-| gif | 256 colours | 256 colours | fewer colours below 80% (smaller files) |
+| gif | 256 colours, smooth dither | 256 colours, smooth dither | ordered dither below 80% (about half the size for video and AI output, slight banding), and fewer colours |
 
 Temporary frames go to `~/.cache/upscale-gif.XXXXXX` (or `$XDG_CACHE_HOME`), not `/tmp`,
 because they can take several GB. That folder is deleted when the script exits.

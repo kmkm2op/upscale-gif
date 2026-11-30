@@ -2440,6 +2440,9 @@ function Invoke-Main {
         $qmap = { param($a, $b, $lo, $hi) [int][math]::Min($hi, [math]::Max($lo, [math]::Floor($a - $q * $b + 0.5))) }
         $crfX264 = & $qmap 51 0.4375 0 51; $crfVp9 = & $qmap 63 0.5625 0 63; $crfAom = & $qmap 63 0.5375 0 63
         $qJpeg = & $qmap 31 0.3 1 31; $gifColors = & $qmap 0 -3.2 2 256
+        # Below 80, GIFs also get an ordered dither instead of error diffusion: its fixed pattern
+        # compresses far better (about half the size for video and AI output), with a little banding
+        if (-not $nearestMode -and $q -lt 80) { $dither = 'bayer:bayer_scale=3' }
         $webpOpts = if ($q -lt 100 -and -not $nearestMode) { @('-quality', "$q") } else { @('-lossless', '1', '-quality', '100') }
         $single = if ($still) { @('-frames:v', '1') } else { @() }   # a still AVIF, not a one-frame animation
         switch ($format) {

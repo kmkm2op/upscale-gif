@@ -1815,6 +1815,9 @@ crf_vp9=$(qmap 63 0.5625 0 63)     # 80 -> 18
 crf_aom=$(qmap 63 0.5375 0 63)     # 80 -> 20
 q_jpeg=$(qmap 31 0.3 1 31)         # 80 -> 7 (ffmpeg's 1-31 scale, lower is better)
 gif_colors=$(qmap 0 -3.2 2 256)    # 80 and up -> 256
+# Below 80, GIFs also get an ordered dither instead of error diffusion: its fixed pattern
+# compresses far better (about half the size for video and AI output), with a little banding
+(( nearest || quality >= 80 )) || dither=bayer:bayer_scale=3
 webp_opts=(-quality "$quality"); (( quality < 100 && ! nearest )) || webp_opts=(-lossless 1 -quality 100)
 single=(); (( ! still )) || single=(-frames:v 1)   # a still AVIF, not a one-frame animation
 # GIF output only appears at the end (the palette needs every frame first)
