@@ -188,7 +188,7 @@ just enlarges the image.
 
 The packages include Upscayl's built-in models, its
 [custom models](https://github.com/upscayl/custom-models) collection and one photo model
-from [Phhofm](https://github.com/Phhofm/models), 17 in all:
+from [Phhofm](https://github.com/Phhofm/models), 14 in all:
 
 | Model | Good for | License |
 |---|---|---|
@@ -205,15 +205,13 @@ from [Phhofm](https://github.com/Phhofm/models), 17 in all:
 | `4xNomos2_otf_esrgan` | Old or worn photos: grain, blur and JPEG damage, natural faces | CC BY 4.0 |
 | `4xLSDIR` | Photos, clean sources | CC BY 4.0 |
 | **Compressed or noisy pictures** | | |
-| `4xLSDIRplusC`, `4xLSDIRCompactC3` | Photos with JPEG artifacts (C3 is faster) | CC BY 4.0 |
+| `4xLSDIRCompactC3` | Photos with JPEG artifacts, fast (good for weaker GPUs) | CC BY 4.0 |
 | `4xNomos8kSC` | Photos with JPEG artifacts or blur | CC BY 4.0 |
-| `4x_NMKD-Superscale-SP_178000_G` | Photos with noise and artifacts | WTFPL |
-| `uniscale_restore` | Heavily compressed or noisy images | CC BY-NC-SA 4.0 |
 | **Anime, cartoons and digital art** | | |
 | `digital-art-4x` | Digital art, anime, cartoons | BSD-3-Clause |
 | `realesr-animevideov3-x4` | Anime and cartoon video, fastest | BSD-3-Clause |
 
-The four CC BY-NC-SA models may only be used for non-commercial purposes; the model list
+The three CC BY-NC-SA models may only be used for non-commercial purposes; the model list
 marks them. Authors and details are in
 [packaging/THIRD-PARTY-NOTICES.md](packaging/THIRD-PARTY-NOTICES.md).
 
@@ -461,6 +459,6 @@ upscale-gif is [MIT](LICENSE)-licensed. The release packages also contain progra
 models with their own licenses, listed in
 [packaging/THIRD-PARTY-NOTICES.md](packaging/THIRD-PARTY-NOTICES.md): Upscayl's upscaler
 (AGPL-3.0), ffmpeg with x264 (GPL-2.0-or-later), and the models (BSD-3-Clause, CC BY 4.0,
-WTFPL, and CC BY-NC-SA 4.0 for four models that are for non-commercial use only).
+WTFPL, and CC BY-NC-SA 4.0 for three models that are for non-commercial use only).
 They are separate programs that upscale-gif runs, so they don't change the license of
 upscale-gif itself. Their source code is published with each release.
