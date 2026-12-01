@@ -7,8 +7,10 @@ and save it as gif, mp4, webm or avif.
 Windows version of upscale-gif. Anything not given on the command line is asked for in a
 settings window. Frames are upscaled by the model (at its own scale), then downsampled to the
 chosen size (-d: lanczos, spline, bicubic or area). Every frame keeps its original timing; audio is kept for mp4/webm.
-The "denoise" model reduces grain and noise at the same size, without AI: -n light (the
-default, fast) or strong (slower and cleaner); -n alone also chooses it.
+The "denoise" model reduces grain and noise at the same size, without AI. -n chooses the
+denoiser, nlmeans (the default: sharpest, no trails on motion) or hqdn3d (much faster, but
+leaves trails on fast motion), and/or the strength, light, medium (the default) or strong:
+-n hqdn3d:strong, -n light. -n alone also chooses it.
 For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of the size: the "nearest"
 model is plain nearest-neighbour scaling, and "pixel-art-restore" first brings pixel art that
 was already enlarged (or blurred) back to its own pixels. The "none" model converts only: no
@@ -47,7 +49,7 @@ $OnWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $Title = 'Upscale GIF'
 $Usage = @'
 Usage: upscale-gif.ps1 [-m model] [-w width | -Height height] [-f format] [-q quality%]
-                      [-d downsampler] [-n light|strong] [-g gpu] [-o output] [file]
+                      [-d downsampler] [-n denoiser:strength] [-g gpu] [-o output] [file]
        upscale-gif.ps1 -c    (show detected tools, models and GPUs)
 Anything not given on the command line is asked for in a settings window. Formats: gif, webp,
 mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
@@ -55,7 +57,8 @@ Frames are upscaled by the model, then downsampled to the chosen size with -d: l
 (default), spline, bicubic or area. Every frame keeps its original timing, and audio is kept
 for mp4/webm output. -m nearest is nearest-neighbour scaling for pixel art: no AI and no
 GPU, whole multiples (2x, 3x...) of the size. -m none converts only. -m denoise reduces
-grain and noise at the same size: -n light (default, fast) or strong; -n alone chooses it.
+grain and noise at the same size: -n nlmeans (default) or hqdn3d (faster), and/or light,
+medium (default) or strong, like -n hqdn3d:strong; -n alone chooses it.
 '@
 
 $Desc = @{
@@ -117,18 +120,23 @@ $Encoder = @{ gif = 'gif'; mp4 = 'libx264'; webm = 'libvpx-vp9'; avif = 'libaom-
 $AnimFormats = 'gif', 'webp', 'webm', 'avif', 'mp4'
 $ImageFormats = 'png', 'jpg', 'webp', 'avif', 'gif'   # offered when the input is a single image
 $Qualities = 100, 95, 90, 85, 80, 75, 70, 60, 50, 40, 30, 20, 10
-# Grain and noise reduction before upscaling or converting (ffmpeg filters on the colour only,
-# The Denoise task's strengths (ffmpeg filters on the colour only, so transparency stays exact)
-$Denoises = 'light', 'strong'
-$DenoiseFilter = @{ light = 'hqdn3d=8:6:12:9'; strong = 'nlmeans=s=3:p=5:r=9' }
-$DenoiseDesc = @{
-    light = 'Less grain and noise, fast'
-    strong = 'Removes more grain and noise; slower, softens fine detail'
+# The Denoise task's denoisers and strengths (ffmpeg filters on the colour only, so transparency
+# stays exact). Strengths tuned on game footage with fine, heavy and coarse added grain, still
+# and in motion; fftdnoiz and bm3d were each beaten by one of these in every test.
+$Denoisers = 'nlmeans', 'hqdn3d'
+$DenoiserDesc = @{
+    nlmeans = 'Best quality: keeps edges sharp, no trails on motion'
+    hqdn3d = 'Much faster and as good on still scenes, but leaves trails on fast motion'
 }
+$Denoises = 'light', 'medium', 'strong'
 $DenoiseDesc = @{
-    off = 'Keep the picture as it is'
-    light = 'Less grain and noise, fast'
-    strong = 'Removes more grain and noise; slower, softens fine detail'
+    light = 'For fine or faint grain; keeps the most detail'
+    medium = 'For typical grain and noise'
+    strong = 'For heavy or coarse grain; softens fine detail, slower with nlmeans'
+}
+$DenoiseFilter = @{
+    'nlmeans:light' = 'nlmeans=s=1.5:p=3:r=5'; 'nlmeans:medium' = 'nlmeans=s=3:p=3:r=5'; 'nlmeans:strong' = 'nlmeans=s=5:p=5:r=9'
+    'hqdn3d:light' = 'hqdn3d=4:3:6:4.5'; 'hqdn3d:medium' = 'hqdn3d=8:6:12:9'; 'hqdn3d:strong' = 'hqdn3d=16:12:24:18'
 }
 # ffmpeg filters for resizing the model's output to the chosen size
 $Downsamplers = 'lanczos', 'spline', 'bicubic', 'area'
@@ -1898,11 +1906,16 @@ function Invoke-Main {
         }
     }
     if ($gpu -and $gpu -notmatch '^(auto|\d+(,\d+)*)$') { Fail 'GPU must be auto, a number or a list like 0,1 (see -c)' }
-    $denoise = if ($Denoise) { $Denoise.ToLowerInvariant() } else { '' }
-    if ($denoise -and $Denoises -notcontains $denoise) { Fail "-n must be one of: $($Denoises -join ' ')" }
-    # -n is the Denoise task's strength, so on its own it chooses that task
-    if ($denoise) {
-        if ($model -and $model -ne $DenoiseTask) { Fail "-n is the strength for -m $DenoiseTask, not for other models" }
+    # -n is the Denoise task's denoiser and/or strength, so on its own it chooses that task
+    # (read first: $denoise below is the same variable as the -Denoise parameter)
+    $denoiseOpt = $Denoise; $denoise = ''; $denoiser = ''
+    if ($denoiseOpt) {
+        foreach ($d in ($denoiseOpt.ToLowerInvariant() -split '[:,]' | Where-Object { $_ })) {
+            if ($Denoisers -contains $d) { $denoiser = $d }
+            elseif ($Denoises -contains $d) { $denoise = $d }
+            else { Fail "-n takes a denoiser ($($Denoisers -join ' ')) and/or a strength ($($Denoises -join ' ')), like nlmeans:medium" }
+        }
+        if ($model -and $model -ne $DenoiseTask) { Fail "-n is for -m $DenoiseTask, not for other models" }
         $model = $DenoiseTask
     }
     # Check the upscaler and GPU before asking for anything, rather than failing after
@@ -1940,11 +1953,11 @@ function Invoke-Main {
     # Remembered choices from the last run
     $confDir = Join-Path ((Get-AppData)) 'upscale-gif'
     $conf = Join-Path $confDir 'settings.json'
-    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; denoise = 'light'; dir = [Environment]::GetFolderPath('MyPictures') }
+    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; denoiser = 'nlmeans'; denoise = 'medium'; dir = [Environment]::GetFolderPath('MyPictures') }
     if (Test-Path -LiteralPath $conf) {
         try {
             $saved = Get-Content -LiteralPath $conf -Raw | ConvertFrom-Json
-            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'denoise', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
+            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'denoiser', 'denoise', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
         } catch { }
     }
     if (-not $script:ModelDir.Contains($last.model) -or $last.model -eq $Convert -or $last.model -eq $DenoiseTask) {
@@ -2200,6 +2213,14 @@ function Invoke-Main {
             $fields += @{ Label = 'Downsampler (for AI models)'; UpscaleOnly = $true
                 Items = @($downsamplerValues | ForEach-Object { "$_ - $($DownsamplerDesc[$_])" }) }; $keys += 'downsampler'
         }
+        $denoiserValues = @()
+        if (-not $denoiser -and (-not $model -or $model -eq $DenoiseTask)) {
+            foreach ($d in @($last.denoiser) + @($Denoisers)) {
+                if ($DenoiserDesc.Contains($d) -and $denoiserValues -notcontains $d) { $denoiserValues += $d }
+            }
+            $fields += @{ Label = 'Denoiser'; DenoiseOnly = -not $model
+                Items = @($denoiserValues | ForEach-Object { "$_ - $($DenoiserDesc[$_])" }) }; $keys += 'denoiser'
+        }
         $denoiseValues = @()
         if (-not $denoise -and (-not $model -or $model -eq $DenoiseTask)) {
             foreach ($d in @($last.denoise) + @($Denoises)) {
@@ -2225,6 +2246,7 @@ function Invoke-Main {
         if ($gpuItems) { $gpu = $gpuValues[$answer.gpu] }
         if ($qualityValues) { $quality = [string]$qualityValues[$answer.quality] }
         if ($downsamplerValues) { $downsampler = $downsamplerValues[$answer.downsampler] }
+        if ($denoiserValues) { $denoiser = $denoiserValues[$answer.denoiser] }
         if ($denoiseValues) { $denoise = $denoiseValues[$answer.denoise] }
         # (Convert and Denoise keep the original size: the size fields are greyed out then)
         if ($askSize -and -not (Test-SameSize $model)) {
@@ -2248,10 +2270,11 @@ function Invoke-Main {
         $maxW = $srcW * $scale; $need = & $spaceFor $scale
     }
     if ($model -eq $DenoiseTask) {
-        if (-not $denoise) { $denoise = 'light' }
+        if (-not $denoise) { $denoise = 'medium' }
+        if (-not $denoiser) { $denoiser = 'nlmeans' }
         # (a denoised copy of the frames, as $spaceFor counts them)
         $need += [long]$count * $srcW * $srcH * 2
-    } else { $denoise = '' }
+    } else { $denoise = ''; $denoiser = '' }
     $spaceNote = "Needs ~$(Human $need) of temporary space ($(Human $free) free)"
     if (-not $format) { $format = $defaultFormat }
     if (-not $quality) { $quality = '80' }
@@ -2405,9 +2428,9 @@ function Invoke-Main {
         if ($still) { $last.imageFormat = $format } else { $last.format = $format }
         if ($format -ne 'png') { $last.quality = $quality }
         if (-not $nearestMode -and -not $convertMode) { $last.downsampler = $downsampler }
-        if ($denoise) { $last.denoise = $denoise }
+        if ($denoise) { $last.denoise = $denoise; $last.denoiser = $denoiser }
         if (-not $convertMode) { $last.model = $model }
-        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; denoise = $last.denoise; dir = (Split-Path $inputFile) } |
+        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; denoiser = $last.denoiser; denoise = $last.denoise; dir = (Split-Path $inputFile) } |
             ConvertTo-Json | Set-Content -LiteralPath $conf -Encoding UTF8
     } catch { }
 
@@ -2418,7 +2441,7 @@ function Invoke-Main {
         $how = if ($restoreMode) { 'pixel art restore' } else { 'nearest neighbour' }
         Write-Host "Output: ${outW}x${outH} $format$qNote, $how (${scale}x)"
     } elseif ($denoise) {
-        Write-Host "Output: ${outW}x${outH} $format$qNote, $denoise denoising without upscaling"
+        Write-Host "Output: ${outW}x${outH} $format$qNote, $denoise $denoiser denoising without upscaling"
     } elseif ($convertMode) {
         Write-Host "Output: ${outW}x${outH} $format$qNote, converted without upscaling"
     } else {
@@ -2467,13 +2490,14 @@ function Invoke-Main {
         # --- Denoise task (colour only; the original alpha is put back unchanged) ---
         $pre = 3
         if ($denoise) {
-            Write-Host "Denoising $count frames ($denoise)..."
-            $pre = if ($denoise -eq 'strong') { 60 } else { 30 }
+            Write-Host "Denoising $count frames ($denoiser, $denoise)..."
+            # The progress bar's share for denoising, by how slow the filter is next to encoding
+            $pre = if ($denoiser -ne 'nlmeans') { 30 } elseif ($denoise -eq 'strong') { 60 } else { 45 }
             $dn = Join-Path $work 'denoised'
             [void](New-Item -ItemType Directory -Path $dn)
             $script:UpClock = [Diagnostics.Stopwatch]::StartNew()
             $a = @('-nostdin', '-v', 'error', '-framerate', '25', '-i', (Join-Path $frames '%06d.png'), '-filter_complex',
-                "format=rgba,split[c][a];[c]format=yuv444p,$($DenoiseFilter[$denoise]),format=rgba[d];[a]alphaextract[m];[d][m]alphamerge",
+                "format=rgba,split[c][a];[c]format=yuv444p,$($DenoiseFilter["${denoiser}:$denoise"]),format=rgba[d];[a]alphaextract[m];[d][m]alphamerge",
                 '-fps_mode', 'passthrough', '-start_number', '1', (Join-Path $dn '%06d.png'))
             $w = New-Watch 3 $pre 'Denoising frame {0} of {1}' $count -Dir $dn -Eta 'eta'
             if ((Invoke-Tool $script:FFmpeg $a -Watch $w).Code -ne 0) { Fail 'ffmpeg could not denoise the frames' }

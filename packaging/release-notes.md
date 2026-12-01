@@ -1,12 +1,15 @@
 ## What's new in 0.4.0
 
 - **Denoise task:** next to *Upscale* and *Convert*, *Denoise* reduces grain and noise
-  without changing the size: *light* (fast, hqdn3d) or *strong* (slower, nlmeans).
-  Transparency is kept. On the command line: `-m denoise`, or `-n light|strong`.
+  without changing the size, with a choice of denoiser and strength (light, medium or
+  strong). *nlmeans* (the default) keeps edges sharp and leaves no trails on motion;
+  *hqdn3d* is much faster and as good on still scenes. Transparency is kept. On the
+  command line: `-m denoise`, or `-n nlmeans|hqdn3d` and/or `-n light|medium|strong`
+  (like `-n hqdn3d:strong`).
 - **Settings window shows only what matters:** fields the chosen task doesn't use are
-  hidden (the model and size only for *Upscale*, the strength only for *Denoise*). On Linux
-  this needs PyGObject (python-gobject), which most GTK desktops have; without it the
-  zenity window is used as before.
+  hidden (the model and size only for *Upscale*, the denoiser and strength only for
+  *Denoise*). On Linux this needs PyGObject (python-gobject), which most GTK desktops have;
+  without it the zenity window is used as before.
 - **No more running out of memory:** long or large inputs are upscaled in batches that fit
   in the available RAM. Before, a long 1440p video could fill the memory and be killed.
 - **Exact frame rate in MP4, WebM and AVIF:** a 48 fps input now reports exactly 48 fps (an

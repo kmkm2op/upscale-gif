@@ -3,7 +3,7 @@
 # with Upscayl and save it as gif, webp, mp4, webm or avif (images also as png or jpg).
 #
 # Usage: upscale-gif [-m model] [-w width | -H height] [-f format] [-q quality%] [-d downsampler]
-#                    [-n light|strong] [-g gpu] [-t disk|ram] [-o output] [input]
+#                    [-n denoiser:strength] [-g gpu] [-t disk|ram] [-o output] [input]
 #        upscale-gif -c    (show detected tools, models and GPUs)
 # Anything not given on the command line is asked for in a settings window. Formats: gif, webp,
 # mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
@@ -13,10 +13,12 @@
 # the size: -m nearest is plain nearest-neighbour scaling, and -m pixel-art-restore first
 # brings pixel art that was already enlarged (or blurred) back to its own pixels. -m none
 # converts only: no upscaling, the original size unless -w/-H is given. -m denoise reduces
-# grain and noise, at the same size and without AI: -n light (the default, fast) or strong
-# (slower and cleaner); -n alone also chooses it. -t: where the
-# temporary frames go, disk (the default) or ram (only if they fit in half the available
-# memory; the settings window offers it then).
+# grain and noise, at the same size and without AI. -n chooses the denoiser, nlmeans (the
+# default: sharpest, no trails on motion) or hqdn3d (much faster, but leaves trails on fast
+# motion), and/or the strength, light, medium (the default) or strong: -n hqdn3d:strong,
+# -n light. -n alone also chooses -m denoise. -t: where the temporary frames go, disk (the
+# default) or ram (only if they fit in half the available memory; the settings window offers
+# it then).
 # Made for GIFs, short clips and images; long videos are better served by a video upscaler
 # such as Video2X or REAL Video Enhancer.
 #
@@ -43,7 +45,7 @@ CONF=${XDG_CONFIG_HOME:-$HOME/.config}/upscale-gif.conf
 WORKROOT=${XDG_CACHE_HOME:-$HOME/.cache}
 RAMROOT=/dev/shm
 temp=""
-model="" format="" width="" height="" output="" input="" gpu="" quality="" downsampler="" denoise=""
+model="" format="" width="" height="" output="" input="" gpu="" quality="" downsampler="" denoise="" denoiser=""
 # Release packages carry upscayl-bin, ffmpeg and ffprobe in bin/ and the models in models/
 SELF_DIR=$(dirname "$(realpath "$0")")
 BUNDLE_BIN=$SELF_DIR/bin
@@ -106,12 +108,23 @@ declare -A FMT_DESC=(
 ANIM_FORMATS=(gif webp webm avif mp4)
 IMAGE_FORMATS=(png jpg webp avif gif)   # offered when the input is a single image
 QUALITIES=(100 95 90 85 80 75 70 60 50 40 30 20 10)
-# The Denoise task's strengths (ffmpeg filters on the colour only, so transparency stays exact)
-DENOISES=(light strong)
-declare -A DENOISE_FILTER=([light]="hqdn3d=8:6:12:9" [strong]="nlmeans=s=3:p=5:r=9")
+# The Denoise task's denoisers and strengths (ffmpeg filters on the colour only, so transparency
+# stays exact). Strengths tuned on game footage with fine, heavy and coarse added grain, still
+# and in motion; fftdnoiz and bm3d were each beaten by one of these in every test.
+DENOISERS=(nlmeans hqdn3d)
+declare -A DENOISER_DESC=(
+    [nlmeans]="Best quality: keeps edges sharp, no trails on motion"
+    [hqdn3d]="Much faster and as good on still scenes, but leaves trails on fast motion"
+)
+DENOISES=(light medium strong)
 declare -A DENOISE_DESC=(
-    [light]="Less grain and noise, fast"
-    [strong]="Removes more grain and noise; slower, softens fine detail"
+    [light]="For fine or faint grain; keeps the most detail"
+    [medium]="For typical grain and noise"
+    [strong]="For heavy or coarse grain; softens fine detail, slower with nlmeans"
+)
+declare -A DENOISE_FILTER=(
+    [nlmeans:light]="nlmeans=s=1.5:p=3:r=5" [nlmeans:medium]="nlmeans=s=3:p=3:r=5" [nlmeans:strong]="nlmeans=s=5:p=5:r=9"
+    [hqdn3d:light]="hqdn3d=4:3:6:4.5" [hqdn3d:medium]="hqdn3d=8:6:12:9" [hqdn3d:strong]="hqdn3d=16:12:24:18"
 )
 # ffmpeg filters for resizing the model's output to the chosen size
 DOWNSAMPLERS=(lanczos spline bicubic area)
@@ -1121,7 +1134,7 @@ while getopts "m:w:H:f:q:d:n:g:t:o:ch" opt; do
         f) format=${OPTARG,,}; [[ $format != jpeg ]] || format=jpg ;;
         q) quality=${OPTARG%\%} ;;
         d) downsampler=${OPTARG,,} ;;
-        n) denoise=${OPTARG,,} ;;
+        n) denoise_opt=${OPTARG,,} ;;
         o) output=$OPTARG ;;
         g) gpu=${OPTARG,,} ;;
         t) temp=${OPTARG,,} ;;
@@ -1142,10 +1155,14 @@ fi
 
 for f in ffmpeg ffprobe numfmt; do have $f || die "$f is required but not installed"; done
 [[ -z $gpu || $gpu =~ ^(auto|[0-9]+(,[0-9]+)*)$ ]] || die "GPU must be auto, a number or a list like 0,1 (see -c)"
-[[ -z $denoise || " ${DENOISES[*]} " == *" $denoise "* ]] || die "-n must be one of: ${DENOISES[*]}"
-# -n is the Denoise task's strength, so on its own it chooses that task
-if [[ -n $denoise ]]; then
-    [[ -z $model || $model == "$DENOISE" ]] || die "-n is the strength for -m $DENOISE, not for other models"
+# -n is the Denoise task's denoiser and/or strength, so on its own it chooses that task
+if [[ -n ${denoise_opt:-} ]]; then
+    for d in ${denoise_opt//[:,]/ }; do
+        if [[ " ${DENOISERS[*]} " == *" $d "* ]]; then denoiser=$d
+        elif [[ " ${DENOISES[*]} " == *" $d "* ]]; then denoise=$d
+        else die "-n takes a denoiser (${DENOISERS[*]}) and/or a strength (${DENOISES[*]}), like nlmeans:medium"; fi
+    done
+    [[ -z $model || $model == "$DENOISE" ]] || die "-n is for -m $DENOISE, not for other models"
     model=$DENOISE
 fi
 # Check the upscaler and GPU before asking for anything, rather than failing after extracting
@@ -1178,7 +1195,7 @@ for line in "${GPU_LIST[@]}"; do software_gpu "$line" || { gpu_warn=x; break; };
 [[ -z $temp || $temp =~ ^(ram|disk)$ ]] || die "-t must be disk or ram"
 
 # Remembered choices from the last run
-last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_denoise=light last_temp=disk last_dir=$HOME
+last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_denoiser=nlmeans last_denoise=medium last_temp=disk last_dir=$HOME
 [[ -f $CONF ]] && source "$CONF"
 if [[ -z $last_model || -z ${MODEL_DIR[$last_model]:-} || $last_model == "$CONVERT" || $last_model == "$DENOISE" ]]; then
     last_model=${MODEL_LIST[0]:-}
@@ -1447,7 +1464,7 @@ gtk_form() {
             case $key in
                 task) flags=task ;;
                 model | size | custom | downsampler | gpu) flags=upscale ;;
-                denoise) flags=denoise ;;
+                denoise | denoiser) flags=denoise ;;
                 temp) flags=$temp_flags ;;
             esac
             if [[ $a == --add-combo=* ]]; then
@@ -1597,7 +1614,7 @@ Leave empty to use <i>Output size</i>.</small>"
     if [[ -z $model ]]; then
         field task --add-combo="Task" --combo-values="$(join "${task_items[@]}")"
         field model --add-combo="Model" --combo-values="$(join "${model_items[@]}")"
-        task_help="<small><b>Convert</b> and <b>Denoise</b> keep the original size and don't use Model, Output size, Custom width, Downsampler or GPU; <b>Denoise strength</b> is only for Denoise.</small>"
+        task_help="<small><b>Convert</b> and <b>Denoise</b> keep the original size and don't use Model, Output size, Custom width, Downsampler or GPU; <b>Denoiser</b> and <b>Denoise strength</b> are only for Denoise.</small>"
     fi
     if [[ -z $width && -z $height ]] && ! same_size; then
         field size --add-combo="Output size" --combo-values="$(join "${size_items[@]}")"
@@ -1622,6 +1639,14 @@ Leave empty to use <i>Output size</i>.</small>"
         done
         field downsampler --add-combo="Downsampler (for AI models)" \
             --combo-values="$(join "${downsampler_items[@]}")"
+    fi
+    if [[ -z $denoiser ]] && { [[ -z $model ]] || [[ $model == "$DENOISE" ]]; }; then
+        denoiser_items=()
+        for d in "$last_denoiser" "${DENOISERS[@]}"; do
+            [[ -n ${DENOISER_DESC[$d]:-} && " ${denoiser_items[*]} " != *" $d — "* ]] || continue
+            denoiser_items+=("$d — ${DENOISER_DESC[$d]}")
+        done
+        field denoiser --add-combo="Denoiser" --combo-values="$(join "${denoiser_items[@]}")"
     fi
     if [[ -z $denoise ]] && { [[ -z $model ]] || [[ $model == "$DENOISE" ]]; }; then
         denoise_items=()
@@ -1670,6 +1695,9 @@ Leave empty to use <i>Output size</i>.</small>"
     fi
     if [[ -n ${answer[downsampler]+set} ]]; then
         downsampler=${answer[downsampler]%% —*}; [[ -n $downsampler ]] || downsampler=${downsampler_items[0]%% —*}
+    fi
+    if [[ -n ${answer[denoiser]+set} ]]; then
+        denoiser=${answer[denoiser]%% —*}; [[ -n $denoiser ]] || denoiser=${denoiser_items[0]%% —*}
     fi
     if [[ -n ${answer[denoise]+set} ]]; then
         denoise=${answer[denoise]%% —*}; [[ -n $denoise ]] || denoise=${denoise_items[0]%% —*}
@@ -1724,11 +1752,11 @@ else
     max_w=$((src_w * scale)) need=$(space_for "$scale")
 fi
 if [[ $model == "$DENOISE" ]]; then
-    denoise=${denoise:-light}
+    denoise=${denoise:-medium} denoiser=${denoiser:-nlmeans}
     # (a denoised copy of the frames, as space_for counts them)
     need=$(( need + count * src_w * src_h * 2 ))
 else
-    denoise=""
+    denoise="" denoiser=""
 fi
 choose_temp
 [[ $format =~ ^(gif|mp4|webm|avif|png|jpg|webp)$ ]] || die "unsupported format: $format"
@@ -1855,10 +1883,10 @@ out_dir=$(dirname -- "$output")
 if (( still )); then last_image_format=$format; else last_format=$format; fi
 [[ $format == png ]] || last_quality=$quality
 (( nearest || convert )) || last_downsampler=$downsampler
-[[ -z $denoise ]] || last_denoise=$denoise
+[[ -z $denoise ]] || last_denoise=$denoise last_denoiser=$denoiser
 (( convert )) || last_model=$model
-{ mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_denoise=%q\nlast_temp=%q\nlast_dir=%q\n' \
-    "$last_task" "$last_model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_denoise" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
+{ mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_denoiser=%q\nlast_denoise=%q\nlast_temp=%q\nlast_dir=%q\n' \
+    "$last_task" "$last_model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_denoiser" "$last_denoise" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
 
 echo "Input:  ${about// × /×}"
 q_note=", quality $quality%"; [[ $format != png ]] || q_note=""
@@ -1867,7 +1895,7 @@ if (( nearest )); then
     how="nearest neighbour"; (( ! restore )) || how="pixel art restore"
     echo "Output: ${out_w}×${out_h} $format$q_note, $how (${scale}×)"
 elif [[ -n $denoise ]]; then
-    echo "Output: ${out_w}×${out_h} $format$q_note, $denoise denoising without upscaling"
+    echo "Output: ${out_w}×${out_h} $format$q_note, $denoise $denoiser denoising without upscaling"
 elif (( convert )); then
     echo "Output: ${out_w}×${out_h} $format$q_note, converted without upscaling"
 else
@@ -2003,13 +2031,14 @@ fi
 # --- Denoise task (colour only; the original alpha is put back unchanged) -------------------
 pre=3
 if [[ -n $denoise ]]; then
-    say "Denoising $count frames ($denoise)..."
-    pre=30; [[ $denoise != strong ]] || pre=60
+    say "Denoising $count frames ($denoiser, $denoise)..."
+    # The progress bar's share for denoising, by how slow the filter is next to encoding
+    pre=30; [[ $denoiser != nlmeans ]] || { pre=45; [[ $denoise != strong ]] || pre=60; }
     mkdir "$work/denoised"
     up_start=$SECONDS
     watch 3 "$pre" "Denoising frame %d of %d" count_denoised eta - -- \
         ffmpeg -nostdin -v error -framerate 25 -i "$work/frames/%06d.png" -filter_complex \
-        "format=rgba,split[c][a];[c]format=yuv444p,${DENOISE_FILTER[$denoise]},format=rgba[d];[a]alphaextract[m];[d][m]alphamerge" \
+        "format=rgba,split[c][a];[c]format=yuv444p,${DENOISE_FILTER[$denoiser:$denoise]},format=rgba[d];[a]alphaextract[m];[d][m]alphamerge" \
         -fps_mode passthrough -start_number 1 "$work/denoised/%06d.png" \
         || die "ffmpeg could not denoise the frames$(ram_hint)"
     (( $(count_denoised) == count )) || die "denoised $(count_denoised) of $count frames$(ram_hint)"

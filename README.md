@@ -153,7 +153,7 @@ upscale-gif -h     # help
 | `-f format` | `gif`, `webp`, `mp4`, `webm`, `avif`, and for single images `png`, `jpg`. Can be left out when `-o` ends in one of these |
 | `-q quality`| 1–100 (default 80); ignored for `png` |
 | `-d downsampler` | `lanczos` (default), `spline`, `bicubic` or `area`; see [Downsamplers](#downsamplers) |
-| `-n strength` | For `-m denoise`: `light` (default) or `strong`; on its own it chooses `-m denoise`. See [Denoising only](#denoising-only-denoise) |
+| `-n denoiser:strength` | For `-m denoise`: the denoiser, `nlmeans` (default) or `hqdn3d`, and/or the strength, `light`, `medium` (default) or `strong`, like `-n hqdn3d:strong` or `-n light`; on its own it chooses `-m denoise`. See [Denoising only](#denoising-only-denoise) |
 | `-g gpu`    | GPU ID as listed by `-c`, a list such as `0,1`, or `auto` |
 | `-t where`  | Temporary frames: `disk` (default) or `ram`; see [Temporary files](#temporary-files). Linux only |
 | `-o output` | Output file. Default: `<input>_<W>x<H>.<format>` next to the input |
@@ -338,18 +338,26 @@ differs, and AI models turn them into invented texture. The **Denoise** task (`-
 smooths them out at the same size, without AI or a GPU, and saves in any format. Its
 result can also be a cleaner input for upscaling afterwards.
 
-| Strength (`-n`) | Filter | Speed (1080p frame, 16 CPU threads) |
-|---------|--------|-------------------------------------|
-| `light` (default) | ffmpeg `hqdn3d`, across neighbouring frames too | ~20 ms |
-| `strong` | ffmpeg `nlmeans`: removes more, softens fine detail a little | ~0.3 s |
+It offers two ffmpeg denoisers, each at three strengths: `light` for fine or faint grain,
+`medium` (the default) for typical grain and noise, and `strong` for heavy or coarse grain,
+which softens fine detail.
 
-On game footage with added film grain, `light` brought the result from 30.6 to 34.4 dB of
-the clean original, and `strong` to 37.2 dB. Only the colour is denoised: transparency stays
-exactly as it was, and so does each frame's timing. Like Convert, it keeps the original size
+| Denoiser (`-n`) | How it works | Time per 1080p frame (16 CPU threads) |
+|---|---|---|
+| `nlmeans` (default) | Averages similar patches within each frame: keeps edges sharp, no trails on motion | ~0.1 s (`strong` ~0.3 s) |
+| `hqdn3d` | Smooths within and across neighbouring frames: as good on still scenes, but leaves trails on fast motion | ~30 ms |
+
+The strengths were tuned on game footage with fine, heavy and coarse added grain, both still
+and in motion. With typical grain on gameplay, `medium` brought the result from 35.2 to
+43.3 dB of the clean original with `nlmeans` and to 40.9 dB with `hqdn3d`, whose fighters
+showed trails. ffmpeg's `fftdnoiz` and `bm3d` were also tried, but one of these two was
+better in every test. Only the colour is denoised: transparency stays exactly as it was,
+and so does each frame's timing. Like Convert, it keeps the original size
 unless `-w` or `-H` is given. It isn't meant for pixel art, whose hard pixels it would blur.
 
 ```
 upscale-gif -n strong grainy.gif
+upscale-gif -n hqdn3d:light long-still-shot.mp4
 ```
 
 ## Finding Upscayl
