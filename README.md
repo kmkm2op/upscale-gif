@@ -24,7 +24,8 @@ The output keeps every frame's original timing, its transparency and its audio.
 
 1. Probes the input and works out each frame's exact duration (variable frame timing is
    supported).
-2. Extracts every frame as a lossless RGBA PNG.
+2. Extracts every frame as a lossless RGBA PNG, and optionally reduces grain and noise
+   (see [Denoise](#denoise)).
 3. Upscales all frames with `upscayl-bin` on the GPU (Vulkan), at the model's own scale
    (4× for the built-in models). The pixel-art choices and converting skip this step.
 4. Downsamples to the size you chose (Lanczos by default; see [Downsamplers](#downsamplers)), then reassembles the frames with their
@@ -130,7 +131,7 @@ files; publish it from the Releases page once you've checked it.
 ## Usage
 
 ```
-upscale-gif [-m model] [-w width | -H height] [-f format] [-q quality] [-d downsampler] [-g gpu] [-o output] [input]
+upscale-gif [-m model] [-w width | -H height] [-f format] [-q quality] [-d downsampler] [-n denoise] [-g gpu] [-o output] [input]
 upscale-gif -c     # show detected Upscayl, models, GPUs and ffmpeg encoders
 upscale-gif -h     # help
 ```
@@ -143,6 +144,7 @@ upscale-gif -h     # help
 | `-f format` | `gif`, `webp`, `mp4`, `webm`, `avif`, and for single images `png`, `jpg`. Can be left out when `-o` ends in one of these |
 | `-q quality`| 1–100 (default 80); ignored for `png` |
 | `-d downsampler` | `lanczos` (default), `spline`, `bicubic` or `area`; see [Downsamplers](#downsamplers) |
+| `-n denoise` | Reduce grain and noise first: `off` (default), `light` or `strong`; see [Denoise](#denoise) |
 | `-g gpu`    | GPU ID as listed by `-c`, a list such as `0,1`, or `auto` |
 | `-t where`  | Temporary frames: `disk` (default) or `ram`; see [Temporary files](#temporary-files). Linux only |
 | `-o output` | Output file. Default: `<input>_<W>x<H>.<format>` next to the input |
@@ -156,10 +158,10 @@ Anything you don't give on the command line is asked for:
   choices are then not used). The model list is grouped by use: General, Photos, Compressed or
   noisy pictures, Anime, cartoons and digital art, Pixel art, and Other models (your custom
   ones); choosing a group's heading picks its first model. The size list offers 2×/3×/4×,
-  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, and with more than one
-  GPU, which GPU to use.
+  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality, downsampler and denoising, and with more
+  than one GPU, which GPU to use.
 
-The last task, model, format, quality, downsampler and folder you used are saved in
+The last task, model, format, quality, downsampler, denoising and folder you used are saved in
 `~/.config/upscale-gif.conf`.
 
 While it runs, a progress bar shows the current step and the time left: in the terminal, or
@@ -231,6 +233,23 @@ chose. The downsampler decides how:
 
 It doesn't matter when the chosen size is exactly the model's scale (nothing is resized), and
 it isn't used by `nearest` or `pixel-art-restore`.
+
+### Denoise
+
+Grain, film noise and the dither dots of old GIFs make AI models invent texture, and they
+make GIFs large because every frame differs. **Denoise** (`-n`) smooths them out before
+upscaling, or before converting with the Convert task:
+
+| Denoise | Filter | Speed (1080p frame, 16 CPU threads) |
+|---------|--------|-------------------------------------|
+| `off` (default) | none | |
+| `light` | ffmpeg `hqdn3d`, across neighbouring frames too | ~20 ms |
+| `strong` | ffmpeg `nlmeans`: removes more, softens fine detail a little | ~0.3 s |
+
+On game footage with added film grain, `light` brought the result from 30.6 to 34.4 dB of
+the clean original, and `strong` to 37.2 dB. Only the colour is denoised: transparency stays
+exactly as it was, and so does each frame's timing. It works on any input, but not with
+`nearest` or `pixel-art-restore`, as it would blur pixel art's hard pixels.
 
 ### Pixel art: `nearest` and `pixel-art-restore`
 
@@ -317,6 +336,7 @@ format without upscaling: GIF to WebM or MP4, a video to GIF, and so on. It keep
 original size (with `-w` or `-H` it resizes with the downsampler instead), each frame's
 timing, transparency where the format has it, and audio for MP4 and WebM. It uses no AI or
 GPU. MP4 and WebM need even sizes: an odd one gets a 1-pixel transparent (MP4: black) edge.
+It can still [denoise](#denoise): `-m none -n light` cleans up a grainy clip at the same size.
 
 ## Finding Upscayl
 

@@ -7,6 +7,8 @@ and save it as gif, mp4, webm or avif.
 Windows version of upscale-gif. Anything not given on the command line is asked for in a
 settings window. Frames are upscaled by the model (at its own scale), then downsampled to the
 chosen size (-d: lanczos, spline, bicubic or area). Every frame keeps its original timing; audio is kept for mp4/webm.
+-n off|light|strong reduces grain and noise first (light is fast, strong is slower and
+cleaner; not for pixel art).
 For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of the size: the "nearest"
 model is plain nearest-neighbour scaling, and "pixel-art-restore" first brings pixel art that
 was already enlarged (or blurred) back to its own pixels. The "none" model converts only: no
@@ -31,6 +33,7 @@ param(
     [Alias('o')] [string]$Output,
     [Alias('q')] [string]$Quality,
     [Alias('d')] [string]$Downsampler,
+    [Alias('n')] [string]$Denoise,
     [Alias('c')] [switch]$Check,
     [Alias('h')] [switch]$Help,
     # Report errors and completion in message boxes (used by the shortcuts)
@@ -44,14 +47,15 @@ $OnWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $Title = 'Upscale GIF'
 $Usage = @'
 Usage: upscale-gif.ps1 [-m model] [-w width | -Height height] [-f format] [-q quality%]
-                      [-d downsampler] [-g gpu] [-o output] [file]
+                      [-d downsampler] [-n off|light|strong] [-g gpu] [-o output] [file]
        upscale-gif.ps1 -c    (show detected tools, models and GPUs)
 Anything not given on the command line is asked for in a settings window. Formats: gif, webp,
 mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
 Frames are upscaled by the model, then downsampled to the chosen size with -d: lanczos
 (default), spline, bicubic or area. Every frame keeps its original timing, and audio is kept
 for mp4/webm output. -m nearest is nearest-neighbour scaling for pixel art: no AI and no
-GPU, whole multiples (2x, 3x...) of the size.
+GPU, whole multiples (2x, 3x...) of the size. -m none converts only. -n: reduce grain and
+noise first (light is fast, strong is slower and cleaner; not for pixel art).
 '@
 
 $Desc = @{
@@ -109,6 +113,15 @@ $Encoder = @{ gif = 'gif'; mp4 = 'libx264'; webm = 'libvpx-vp9'; avif = 'libaom-
 $AnimFormats = 'gif', 'webp', 'webm', 'avif', 'mp4'
 $ImageFormats = 'png', 'jpg', 'webp', 'avif', 'gif'   # offered when the input is a single image
 $Qualities = 100, 95, 90, 85, 80, 75, 70, 60, 50, 40, 30, 20, 10
+# Grain and noise reduction before upscaling or converting (ffmpeg filters on the colour only,
+# so transparency stays exact). Not for pixel art, whose hard pixels it would blur.
+$Denoises = 'off', 'light', 'strong'
+$DenoiseFilter = @{ light = 'hqdn3d=8:6:12:9'; strong = 'nlmeans=s=3:p=5:r=9' }
+$DenoiseDesc = @{
+    off = 'Keep the picture as it is'
+    light = 'Less grain and noise, fast'
+    strong = 'Removes more grain and noise; slower, softens fine detail'
+}
 # ffmpeg filters for resizing the model's output to the chosen size
 $Downsamplers = 'lanczos', 'spline', 'bicubic', 'area'
 $DownsamplerDesc = @{
@@ -1853,15 +1866,17 @@ function Invoke-Main {
     if ($quality -and ($quality -notmatch '^\d+$' -or [int]$quality -lt 1 -or [int]$quality -gt 100)) { Fail 'quality must be 1 to 100' }
     $downsampler = if ($Downsampler) { $Downsampler.ToLowerInvariant() } else { '' }
     if ($downsampler -and $Downsamplers -notcontains $downsampler) { Fail "downsampler must be one of: $($Downsamplers -join ' ')" }
+    $denoise = if ($Denoise) { $Denoise.ToLowerInvariant() } else { '' }
+    if ($denoise -and $Denoises -notcontains $denoise) { Fail "-n must be one of: $($Denoises -join ' ')" }
 
     # Remembered choices from the last run
     $confDir = Join-Path ((Get-AppData)) 'upscale-gif'
     $conf = Join-Path $confDir 'settings.json'
-    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; dir = [Environment]::GetFolderPath('MyPictures') }
+    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; denoise = 'off'; dir = [Environment]::GetFolderPath('MyPictures') }
     if (Test-Path -LiteralPath $conf) {
         try {
             $saved = Get-Content -LiteralPath $conf -Raw | ConvertFrom-Json
-            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
+            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'denoise', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
         } catch { }
     }
     if (-not $script:ModelDir.Contains($last.model) -or $last.model -eq $Convert) {
@@ -2115,6 +2130,14 @@ function Invoke-Main {
             $fields += @{ Label = 'Downsampler (for AI models)'; UpscaleOnly = $true
                 Items = @($downsamplerValues | ForEach-Object { "$_ - $($DownsamplerDesc[$_])" }) }; $keys += 'downsampler'
         }
+        $denoiseValues = @()
+        if (-not $denoise) {
+            foreach ($d in @($last.denoise) + @($Denoises)) {
+                if ($DenoiseDesc.Contains($d) -and $denoiseValues -notcontains $d) { $denoiseValues += $d }
+            }
+            $fields += @{ Label = 'Denoise (not for pixel art)'
+                Items = @($denoiseValues | ForEach-Object { "$_ - $($DenoiseDesc[$_])" }) }; $keys += 'denoise'
+        }
         if ($gpuItems) { $fields += @{ Label = 'GPU'; Items = $gpuItems; UpscaleOnly = $true }; $keys += 'gpu' }
         $text = "$name`n$about`n$spaceNote$warn"
         if ($askSize) { $text += "`n`n$customHelp" }
@@ -2132,7 +2155,9 @@ function Invoke-Main {
         if ($gpuItems) { $gpu = $gpuValues[$answer.gpu] }
         if ($qualityValues) { $quality = [string]$qualityValues[$answer.quality] }
         if ($downsamplerValues) { $downsampler = $downsamplerValues[$answer.downsampler] }
-        if ($askSize) {
+        if ($denoiseValues) { $denoise = $denoiseValues[$answer.denoise] }
+        # (Convert keeps the original size: the size fields are greyed out then)
+        if ($askSize -and $model -ne $Convert) {
             $custom = [string]$answer.custom -replace '\s', ''
             if ($custom) { $width = $custom } else { $width = [string]$sizeValues[$answer.size] }
         }
@@ -2152,6 +2177,10 @@ function Invoke-Main {
         $scale = Get-ModelScale $model
         $maxW = $srcW * $scale; $need = & $spaceFor $scale
     }
+    if (-not $denoise) { $denoise = 'off' }
+    if ($nearestMode -and $denoise -ne 'off') { Write-Host 'Note: no denoising for pixel art, which it would blur.'; $denoise = 'off' }
+    # (a denoised copy of the frames, as $spaceFor counts them)
+    if ($denoise -ne 'off') { $need += [long]$count * $srcW * $srcH * 2 }
     $spaceNote = "Needs ~$(Human $need) of temporary space ($(Human $free) free)"
     if (-not $format) { $format = $defaultFormat }
     if (-not $quality) { $quality = '80' }
@@ -2305,21 +2334,23 @@ function Invoke-Main {
         if ($still) { $last.imageFormat = $format } else { $last.format = $format }
         if ($format -ne 'png') { $last.quality = $quality }
         if (-not $nearestMode -and -not $convertMode) { $last.downsampler = $downsampler }
+        if (-not $nearestMode) { $last.denoise = $denoise }
         if (-not $convertMode) { $last.model = $model }
-        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; dir = (Split-Path $inputFile) } |
+        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; denoise = $last.denoise; dir = (Split-Path $inputFile) } |
             ConvertTo-Json | Set-Content -LiteralPath $conf -Encoding UTF8
     } catch { }
 
     Write-Host "Input:  $($about -replace " $x ", 'x')"
+    $dnNote = if ($denoise -ne 'off') { ", $denoise denoising" } else { '' }
     $qNote = if ($format -eq 'png') { '' } else { ", quality $q%" }
     if ($nearestMode) {
         if ($format -eq 'webp') { $qNote = ', lossless' }
         $how = if ($restoreMode) { 'pixel art restore' } else { 'nearest neighbour' }
         Write-Host "Output: ${outW}x${outH} $format$qNote, $how (${scale}x)"
     } elseif ($convertMode) {
-        Write-Host "Output: ${outW}x${outH} $format$qNote, converted without upscaling"
+        Write-Host "Output: ${outW}x${outH} $format$qNote, converted without upscaling$dnNote"
     } else {
-        Write-Host "Output: ${outW}x${outH} $format$qNote, model $model (${scale}x), $downsampler downsampling, GPU $gpu"
+        Write-Host "Output: ${outW}x${outH} $format$qNote, model $model (${scale}x), $downsampler downsampling, GPU $gpu$dnNote"
     }
     if ($gpuWarn) { Write-Host "Note: $gpuWarn" }
 
@@ -2359,6 +2390,28 @@ function Invoke-Main {
             $durations = New-Object 'double[]' $extracted
             for ($i = 0; $i -lt $extracted; $i++) { $durations[$i] = $d }
             $count = $extracted
+        }
+
+        # --- Denoise (colour only; the original alpha is put back unchanged) ---
+        $pre = 3; $denoised = $false
+        if ($denoise -ne 'off') {
+            Write-Host "Denoising $count frames ($denoise)..."
+            $pre = 10; if ($convertMode) { $pre = if ($denoise -eq 'strong') { 60 } else { 30 } }
+            # 8x models get frames without transparency (see the extraction above)
+            $lastFmt = if (-not $convertMode -and $scale -gt 4) { ',format=rgb24' } else { '' }
+            $dn = Join-Path $work 'denoised'
+            [void](New-Item -ItemType Directory -Path $dn)
+            $script:UpClock = [Diagnostics.Stopwatch]::StartNew()
+            $a = @('-nostdin', '-v', 'error', '-framerate', '25', '-i', (Join-Path $frames '%06d.png'), '-filter_complex',
+                "format=rgba,split[c][a];[c]format=yuv444p,$($DenoiseFilter[$denoise]),format=rgba[d];[a]alphaextract[m];[d][m]alphamerge$lastFmt",
+                '-fps_mode', 'passthrough', '-start_number', '1', (Join-Path $dn '%06d.png'))
+            $w = New-Watch 3 $pre 'Denoising frame {0} of {1}' $count -Dir $dn -Eta 'eta'
+            if ((Invoke-Tool $script:FFmpeg $a -Watch $w).Code -ne 0) { Fail 'ffmpeg could not denoise the frames' }
+            $done = @(Get-ChildItem -LiteralPath $dn -Filter '*.png').Count
+            if ($done -ne $count) { Fail "denoised $done of $count frames" }
+            Remove-Item -LiteralPath $frames -Recurse -Force
+            Move-Item -LiteralPath $dn -Destination $frames
+            $denoised = $true
         }
 
         # --- Restore enlarged pixel art ---
@@ -2441,8 +2494,8 @@ function Invoke-Main {
             $procs = if ($gpu -eq 'auto') { '2' } else { (@($gpu.Split(',') | ForEach-Object { '2' })) -join ',' }
             $savers = [math]::Min([math]::Max([Environment]::ProcessorCount, 2), 16)
             $a += '-j', "2:${procs}:$savers", '-f', 'png'
-            $script:UpClock = [Diagnostics.Stopwatch]::StartNew()
-            $r = Invoke-Tool $script:Upscayl $a -Log $log -Watch (New-Watch 3 85 'Upscaling frame {0} of {1}' $count -Dir $upscaled -Eta 'eta')
+            if (-not $denoised) { $script:UpClock = [Diagnostics.Stopwatch]::StartNew() }
+            $r = Invoke-Tool $script:Upscayl $a -Log $log -Watch (New-Watch $pre 85 'Upscaling frame {0} of {1}' $count -Dir $upscaled -Eta 'eta')
             $tail = { (Get-Content -LiteralPath $log -Tail 20) -join "`n" }
             if ($r.Code -ne 0) { Write-Host (& $tail); Fail 'Upscayl failed' }
             $done = @(Get-ChildItem -LiteralPath $upscaled -Filter '*.png').Count
@@ -2476,7 +2529,7 @@ function Invoke-Main {
         Write-Host "Encoding $format..."
         $resize = "scale=$(if ($fit) { $fit } else { "${outW}:${outH}" }):flags=$downsampler,setsar=1$pad"
         $dither = 'sierra2_4a'; $encFrom = 85
-        if ($convertMode) { $encFrom = 3; $script:UpClock = [Diagnostics.Stopwatch]::StartNew() }
+        if ($convertMode) { $encFrom = $pre; if (-not $denoised) { $script:UpClock = [Diagnostics.Stopwatch]::StartNew() } }
         if ($nearestMode) {
             $resize = "scale=$($baseW * $scale):$($baseH * $scale):flags=neighbor,setsar=1$pad"
             # Pixel art keeps its colours: no dithering in GIFs, and lossless WebP (lossy WebP

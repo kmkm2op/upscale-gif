@@ -133,7 +133,7 @@ build_ffmpeg() {
     unpack "$DL/ffmpeg-9.1.tar.xz" "$s/ffmpeg"
     local filters=buffer,buffersink,abuffer,abuffersink,format,aformat,null,anull,copy,scale,setsar,split,palettegen
     filters+=,paletteuse,alphamerge,alphaextract,premultiply,aresample,atrim,trim,setpts,asetpts,color,overlay,crop,pad,select
-    filters+=,lut,lut2,extractplanes,mergeplanes,blend
+    filters+=,lut,lut2,extractplanes,mergeplanes,blend,hqdn3d,nlmeans
     (cd "$s/ffmpeg" && ./configure --prefix="$p" "${ff[@]}" --pkg-config=pkg-config --pkg-config-flags=--static \
         --extra-cflags="-I$p/include" --extra-ldflags="-L$p/lib" --extra-libs="-lpthread -lm" \
         --enable-gpl --enable-static --disable-shared --disable-autodetect --disable-debug --disable-doc \
@@ -195,7 +195,7 @@ PY
 check_filters() {   # check_filters FFMPEG
     local f have missing=()
     have=" $("$1" -hide_banner -filters 2>/dev/null | awk '{ printf "%s ", $2 }') "
-    for f in alphaextract alphamerge blend color crop extractplanes format lut lut2 mergeplanes \
+    for f in alphaextract alphamerge blend color crop extractplanes format hqdn3d lut lut2 mergeplanes nlmeans \
             overlay pad palettegen paletteuse premultiply scale select setsar split; do
         [[ $have == *" $f "* ]] || missing+=("$f")
     done
