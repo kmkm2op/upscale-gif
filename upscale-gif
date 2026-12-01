@@ -3,7 +3,7 @@
 # with Upscayl and save it as gif, webp, mp4, webm or avif (images also as png or jpg).
 #
 # Usage: upscale-gif [-m model] [-w width | -H height] [-f format] [-q quality%] [-d downsampler]
-#                    [-n off|light|strong] [-g gpu] [-t disk|ram] [-o output] [input]
+#                    [-n light|strong] [-g gpu] [-t disk|ram] [-o output] [input]
 #        upscale-gif -c    (show detected tools, models and GPUs)
 # Anything not given on the command line is asked for in a settings window. Formats: gif, webp,
 # mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
@@ -12,8 +12,9 @@
 # for mp4/webm output. For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of
 # the size: -m nearest is plain nearest-neighbour scaling, and -m pixel-art-restore first
 # brings pixel art that was already enlarged (or blurred) back to its own pixels. -m none
-# converts only: no upscaling, the original size unless -w/-H is given. -n: reduce grain and
-# noise first (light is fast, strong is slower and cleaner; not for pixel art). -t: where the
+# converts only: no upscaling, the original size unless -w/-H is given. -m denoise reduces
+# grain and noise, at the same size and without AI: -n light (the default, fast) or strong
+# (slower and cleaner); -n alone also chooses it. -t: where the
 # temporary frames go, disk (the default) or ram (only if they fit in half the available
 # memory; the settings window offers it then).
 # Made for GIFs, short clips and images; long videos are better served by a video upscaler
@@ -89,7 +90,9 @@ RESTORE=pixel-art-restore
 RESTORE_DESC="Pixel art restore: redraws enlarged or blurry pixel art on its own pixel grid, then nearest neighbour (no AI)"
 # No upscaling at all, only a change of format: the Convert task
 CONVERT=none
-no_ai() { [[ $1 == "$NEAREST" || $1 == "$RESTORE" || $1 == "$CONVERT" ]]; }
+# Grain and noise reduction at the same size, without AI: the Denoise task
+DENOISE=denoise
+no_ai() { [[ $1 == "$NEAREST" || $1 == "$RESTORE" || $1 == "$CONVERT" || $1 == "$DENOISE" ]]; }
 # Start of a group heading in the model list
 MODEL_HEAD="── "
 declare -A FMT_DESC=(
@@ -101,12 +104,10 @@ declare -A FMT_DESC=(
 ANIM_FORMATS=(gif webp webm avif mp4)
 IMAGE_FORMATS=(png jpg webp avif gif)   # offered when the input is a single image
 QUALITIES=(100 95 90 85 80 75 70 60 50 40 30 20 10)
-# Grain and noise reduction before upscaling or converting (ffmpeg filters on the colour only,
-# so transparency stays exact). Not for pixel art, whose hard pixels it would blur.
-DENOISES=(off light strong)
+# The Denoise task's strengths (ffmpeg filters on the colour only, so transparency stays exact)
+DENOISES=(light strong)
 declare -A DENOISE_FILTER=([light]="hqdn3d=8:6:12:9" [strong]="nlmeans=s=3:p=5:r=9")
 declare -A DENOISE_DESC=(
-    [off]="Keep the picture as it is"
     [light]="Less grain and noise, fast"
     [strong]="Removes more grain and noise; slower, softens fine detail"
 )
@@ -303,7 +304,7 @@ upscayl_custom=${settings[0]:-} upscayl_gpu=${settings[1]:-}
 CUSTOM_MODELS=${UPSCAYL_CUSTOM_MODELS:-$upscayl_custom}
 
 # Every usable model (built-in first) and the folder it lives in
-declare -A MODEL_DIR=([$NEAREST]=- [$RESTORE]=- [$CONVERT]=-)
+declare -A MODEL_DIR=([$NEAREST]=- [$RESTORE]=- [$CONVERT]=- [$DENOISE]=-)
 MODEL_LIST=()
 add_models() {
     local p n
@@ -409,7 +410,8 @@ check() {
     echo "Models folder:  ${MODELS:-NOT FOUND (set UPSCAYL_MODELS)}"; [[ -n $MODELS ]] || ok=1
     [[ -n $MODELS ]] && echo "Models:         ${builtin[*]}"
     echo "                (also, with no AI or GPU needed: $NEAREST, plain nearest neighbour for pixel art;"
-    echo "                $RESTORE, pixel art restored to its own pixels first; $CONVERT, convert only)"
+    echo "                $RESTORE, pixel art restored to its own pixels first; $CONVERT, convert only;"
+    echo "                $DENOISE, grain and noise reduction only)"
     [[ -z $APP_MODELS ]] || { echo "Upscayl app:    $APP_MODELS"; echo "                ${app[*]}"; }
     src="Upscayl settings"; [[ -n ${UPSCAYL_CUSTOM_MODELS:-} ]] && src=UPSCAYL_CUSTOM_MODELS
     if [[ -z $CUSTOM_MODELS ]]; then
@@ -1138,8 +1140,14 @@ fi
 
 for f in ffmpeg ffprobe numfmt; do have $f || die "$f is required but not installed"; done
 [[ -z $gpu || $gpu =~ ^(auto|[0-9]+(,[0-9]+)*)$ ]] || die "GPU must be auto, a number or a list like 0,1 (see -c)"
+[[ -z $denoise || " ${DENOISES[*]} " == *" $denoise "* ]] || die "-n must be one of: ${DENOISES[*]}"
+# -n is the Denoise task's strength, so on its own it chooses that task
+if [[ -n $denoise ]]; then
+    [[ -z $model || $model == "$DENOISE" ]] || die "-n is the strength for -m $DENOISE, not for other models"
+    model=$DENOISE
+fi
 # Check the upscaler and GPU before asking for anything, rather than failing after extracting
-# the frames. Without them only pixel-art scaling and converting are possible.
+# the frames. Without them only pixel-art scaling, converting and denoising are possible.
 upscaler_error=""
 if ! no_ai "$model"; then
     upscaler_error=$(bundle_error)
@@ -1150,9 +1158,9 @@ if ! no_ai "$model"; then
 fi
 if [[ -n $upscaler_error ]]; then
     [[ -z $model ]] || die "$upscaler_error
-(-m $NEAREST or -m $RESTORE for pixel art, and -m $CONVERT to convert only, work without it.)"
+(-m $NEAREST or -m $RESTORE for pixel art, -m $CONVERT to convert only and -m $DENOISE to denoise only work without it.)"
     # The settings window then offers only those, and says why
-    MODEL_DIR=([$NEAREST]=- [$RESTORE]=- [$CONVERT]=-) MODEL_LIST=()
+    MODEL_DIR=([$NEAREST]=- [$RESTORE]=- [$CONVERT]=- [$DENOISE]=-) MODEL_LIST=()
 fi
 for g in ${gpu//,/ }; do
     (( ${#GPU_LIST[@]} )) || break
@@ -1166,12 +1174,11 @@ for line in "${GPU_LIST[@]}"; do software_gpu "$line" || { gpu_warn=x; break; };
 [[ -z $quality ]] || { [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )); } || die "quality must be 1 to 100"
 [[ -z $downsampler || " ${DOWNSAMPLERS[*]} " == *" $downsampler "* ]] || die "downsampler must be one of: ${DOWNSAMPLERS[*]}"
 [[ -z $temp || $temp =~ ^(ram|disk)$ ]] || die "-t must be disk or ram"
-[[ -z $denoise || " ${DENOISES[*]} " == *" $denoise "* ]] || die "-n must be one of: ${DENOISES[*]}"
 
 # Remembered choices from the last run
-last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_denoise=off last_temp=disk last_dir=$HOME
+last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_denoise=light last_temp=disk last_dir=$HOME
 [[ -f $CONF ]] && source "$CONF"
-if [[ -z $last_model || -z ${MODEL_DIR[$last_model]:-} || $last_model == "$CONVERT" ]]; then
+if [[ -z $last_model || -z ${MODEL_DIR[$last_model]:-} || $last_model == "$CONVERT" || $last_model == "$DENOISE" ]]; then
     last_model=${MODEL_LIST[0]:-}
     for m in "${MODEL_ORDER[@]}"; do [[ -z ${MODEL_DIR[$m]:-} ]] || { last_model=$m; break; }; done
 fi
@@ -1277,15 +1284,18 @@ fi
 [[ " ${formats[*]} " == *" $default_format "* ]] || default_format=${formats[0]}
 
 # --- Settings window (only for what wasn't given on the command line) ----------------
-if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVERT" ) ]]; then
+# (Convert and Denoise keep the original size, so they don't need one)
+same_size() { [[ $model == "$CONVERT" || $model == "$DENOISE" ]]; }
+if [[ -z $model || -z $format ]] || { [[ -z $width && -z $height ]] && ! same_size; }; then
     gui || die "missing -m/-f/-w options (and no desktop session for the settings window)"
 
-    # Upscale, or only convert to another format at the same size
+    # Upscale, or only convert to another format or denoise, at the same size
     task_items=()
-    for t in "$last_task" upscale convert; do
+    for t in "$last_task" upscale convert denoise; do
         case $t in
             upscale) item="Upscale — make it bigger with the model below" ;;
             convert) item="Convert — change the format only: same size, no AI" ;;
+            denoise) item="Denoise — reduce grain and noise: same size, no AI" ;;
             *) continue ;;
         esac
         [[ " ${task_items[*]} " == *" $item "* ]] || task_items+=("$item")
@@ -1316,7 +1326,7 @@ if [[ -z $model || -z $format || ( -z $width && -z $height && $model != "$CONVER
     model_items=() group="" seen=" "
     for m in "${order[@]}"; do
         [[ $m != @* ]] || { group=${m#@}; continue; }
-        [[ -n ${MODEL_DIR[$m]:-} && $m != "$CONVERT" && $seen != *" $m "* ]] || continue
+        [[ -n ${MODEL_DIR[$m]:-} && $m != "$CONVERT" && $m != "$DENOISE" && $seen != *" $m "* ]] || continue
         seen+="$m "
         [[ -z $group ]] || model_items+=("$MODEL_HEAD$group ──"); group=""
         if [[ $m == "$NEAREST" ]]; then
@@ -1396,9 +1406,9 @@ Leave empty to use <i>Output size</i>.</small>"
     if [[ -z $model ]]; then
         field task --add-combo="Task" --combo-values="$(join "${task_items[@]}")"
         field model --add-combo="Model" --combo-values="$(join "${model_items[@]}")"
-        task_help="<small><b>Convert</b> keeps the original size and doesn't use Model, Output size, Custom width, Downsampler or GPU; it can still denoise.</small>"
+        task_help="<small><b>Convert</b> and <b>Denoise</b> keep the original size and don't use Model, Output size, Custom width, Downsampler or GPU; <b>Denoise strength</b> is only for Denoise.</small>"
     fi
-    if [[ -z $width && -z $height && $model != "$CONVERT" ]]; then
+    if [[ -z $width && -z $height ]] && ! same_size; then
         field size --add-combo="Output size" --combo-values="$(join "${size_items[@]}")"
         field custom --add-entry="Custom width in pixels (optional)"
     else
@@ -1422,13 +1432,13 @@ Leave empty to use <i>Output size</i>.</small>"
         field downsampler --add-combo="Downsampler (for AI models)" \
             --combo-values="$(join "${downsampler_items[@]}")"
     fi
-    if [[ -z $denoise ]]; then
+    if [[ -z $denoise ]] && { [[ -z $model ]] || [[ $model == "$DENOISE" ]]; }; then
         denoise_items=()
         for d in "$last_denoise" "${DENOISES[@]}"; do
             [[ -n ${DENOISE_DESC[$d]:-} && " ${denoise_items[*]} " != *" $d — "* ]] || continue
             denoise_items+=("$d — ${DENOISE_DESC[$d]}")
         done
-        field denoise --add-combo="Denoise (not for pixel art)" --combo-values="$(join "${denoise_items[@]}")"
+        field denoise --add-combo="Denoise strength (Denoise task only)" --combo-values="$(join "${denoise_items[@]}")"
     fi
     (( ${#gpu_items[@]} )) && field gpu --add-combo="GPU" --combo-values="$(join "${gpu_items[@]}")"
     # RAM for the temporary files, only offered when they fit in half the available memory
@@ -1466,8 +1476,8 @@ Leave empty to use <i>Output size</i>.</small>"
     fi
 
     if [[ -n ${answer[task]+set} ]]; then
-        t=${answer[task]:-${task_items[0]}}; [[ $t == Convert* ]] && last_task=convert || last_task=upscale
-        [[ $last_task != convert ]] || model=$CONVERT
+        t=${answer[task]:-${task_items[0]}}
+        case $t in Convert*) last_task=convert model=$CONVERT ;; Denoise*) last_task=denoise model=$DENOISE ;; *) last_task=upscale ;; esac
     fi
     if [[ $f_model == "$MODEL_HEAD"* ]]; then
         for i in "${!model_items[@]}"; do [[ ${model_items[$i]} != "$f_model" ]] || { f_model=${model_items[$((i + 1))]:-}; break; }; done
@@ -1480,7 +1490,7 @@ Leave empty to use <i>Output size</i>.</small>"
         [[ -n $f_gpu ]] || f_gpu=${gpu_items[0]}
         gpu=${f_gpu%% —*}
     fi
-    if [[ -z $width && -z $height && $model != "$CONVERT" ]]; then
+    if [[ -z $width && -z $height ]] && ! same_size; then
         if [[ -n ${f_custom// /} ]]; then
             width=${f_custom// /}
         else
@@ -1493,7 +1503,7 @@ fi
 # --- Validate and work out the final size --------------------------------------------
 format=${format:-$default_format} quality=${quality:-80} downsampler=${downsampler:-lanczos}
 [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )) || quality=80
-[[ -n $model && -n ${MODEL_DIR[$model]:-} ]] || die "unknown model '$model'. Available: ${MODEL_LIST[*]} $NEAREST $RESTORE $CONVERT"
+[[ -n $model && -n ${MODEL_DIR[$model]:-} ]] || die "unknown model '$model'. Available: ${MODEL_LIST[*]} $NEAREST $RESTORE $CONVERT $DENOISE"
 # nearest: whole multiples with nearest neighbour; restore: pixel art brought back to its own
 # pixels first; convert: no upscaling
 nearest=0 restore=0 convert=0
@@ -1501,6 +1511,7 @@ case $model in
     "$NEAREST") nearest=1 ;;
     "$RESTORE") nearest=1 restore=1 ;;
     "$CONVERT") convert=1 ;;
+    "$DENOISE") convert=1 ;;
 esac
 gpu=${gpu:-${upscayl_gpu:-auto}}
 if (( nearest || convert )); then
@@ -1509,12 +1520,13 @@ else
     scale=$(model_scale "$model")
     max_w=$((src_w * scale)) need=$(space_for "$scale")
 fi
-denoise=${denoise:-off}
-if (( nearest )) && [[ $denoise != off ]]; then
-    echo "Note: no denoising for pixel art, which it would blur."; denoise=off
+if [[ $model == "$DENOISE" ]]; then
+    denoise=${denoise:-light}
+    # (a denoised copy of the frames, as space_for counts them)
+    need=$(( need + count * src_w * src_h * 2 ))
+else
+    denoise=""
 fi
-# (a denoised copy of the frames, as space_for counts them)
-[[ $denoise == off ]] || need=$(( need + count * src_w * src_h * 2 ))
 choose_temp
 [[ $format =~ ^(gif|mp4|webm|avif|png|jpg|webp)$ ]] || die "unsupported format: $format"
 [[ $still == 1 || ! $format =~ ^(png|jpg)$ ]] \
@@ -1640,22 +1652,23 @@ out_dir=$(dirname -- "$output")
 if (( still )); then last_image_format=$format; else last_format=$format; fi
 [[ $format == png ]] || last_quality=$quality
 (( nearest || convert )) || last_downsampler=$downsampler
-(( nearest )) || last_denoise=$denoise
+[[ -z $denoise ]] || last_denoise=$denoise
 (( convert )) || last_model=$model
 { mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_denoise=%q\nlast_temp=%q\nlast_dir=%q\n' \
     "$last_task" "$last_model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_denoise" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
 
 echo "Input:  ${about// × /×}"
-dn_note=""; [[ $denoise == off ]] || dn_note=", $denoise denoising"
 q_note=", quality $quality%"; [[ $format != png ]] || q_note=""
 if (( nearest )); then
     [[ $format != webp ]] || q_note=", lossless"
     how="nearest neighbour"; (( ! restore )) || how="pixel art restore"
     echo "Output: ${out_w}×${out_h} $format$q_note, $how (${scale}×)"
+elif [[ -n $denoise ]]; then
+    echo "Output: ${out_w}×${out_h} $format$q_note, $denoise denoising without upscaling"
 elif (( convert )); then
-    echo "Output: ${out_w}×${out_h} $format$q_note, converted without upscaling${dn_note}"
+    echo "Output: ${out_w}×${out_h} $format$q_note, converted without upscaling"
 else
-    echo "Output: ${out_w}×${out_h} $format$q_note, model $model (${scale}×), $downsampler downsampling, GPU $gpu${dn_note}"
+    echo "Output: ${out_w}×${out_h} $format$q_note, model $model (${scale}×), $downsampler downsampling, GPU $gpu"
 fi
 [[ -z $gpu_warn ]] || echo "Note: $gpu_warn"
 if [[ $temp_where == RAM ]]; then echo "Temp:   ~$(human "$need") in RAM ($RAMROOT)"
@@ -1784,23 +1797,20 @@ if (( extracted != count )); then
     count=$extracted
 fi
 
-# --- Denoise (colour only; the original alpha is put back unchanged) ------------------------
-pre=3 denoised=0
-if [[ $denoise != off ]]; then
+# --- Denoise task (colour only; the original alpha is put back unchanged) -------------------
+pre=3
+if [[ -n $denoise ]]; then
     say "Denoising $count frames ($denoise)..."
-    pre=10; (( ! convert )) || { pre=30; [[ $denoise != strong ]] || pre=60; }
-    # 8x models get frames without transparency (see the extraction above)
-    last_fmt=""; (( convert || scale <= 4 )) || last_fmt=",format=rgb24"
+    pre=30; [[ $denoise != strong ]] || pre=60
     mkdir "$work/denoised"
     up_start=$SECONDS
     watch 3 "$pre" "Denoising frame %d of %d" count_denoised eta - -- \
         ffmpeg -nostdin -v error -framerate 25 -i "$work/frames/%06d.png" -filter_complex \
-        "format=rgba,split[c][a];[c]format=yuv444p,${DENOISE_FILTER[$denoise]},format=rgba[d];[a]alphaextract[m];[d][m]alphamerge$last_fmt" \
+        "format=rgba,split[c][a];[c]format=yuv444p,${DENOISE_FILTER[$denoise]},format=rgba[d];[a]alphaextract[m];[d][m]alphamerge" \
         -fps_mode passthrough -start_number 1 "$work/denoised/%06d.png" \
         || die "ffmpeg could not denoise the frames$(ram_hint)"
     (( $(count_denoised) == count )) || die "denoised $(count_denoised) of $count frames$(ram_hint)"
     rm -rf "$work/frames"; mv "$work/denoised" "$work/frames"
-    denoised=1
 fi
 
 # --- Restore enlarged pixel art --------------------------------------------------------
@@ -1845,8 +1855,8 @@ if (( ! nearest && ! convert )); then
     # count per GPU.
     procs=2; [[ $gpu == auto ]] || { procs=${gpu//[0-9]/}; procs=$(printf '2%.0s' $(seq 0 ${#procs}) | sed 's/./&,/g; s/,$//'); }
     savers=$(nproc 2>/dev/null || echo 4); (( savers >= 2 )) || savers=2; (( savers <= 16 )) || savers=16
-    (( denoised )) || up_start=$SECONDS
-    watch "$pre" 85 "Upscaling frame %d of %d" count_upscaled eta "$work/upscayl.log" -- \
+    up_start=$SECONDS
+    watch 3 85 "Upscaling frame %d of %d" count_upscaled eta "$work/upscayl.log" -- \
         "$UPSCAYL" -i "$work/frames" -o "$work/upscaled" -m "${MODEL_DIR[$model]}" -n "$model" \
         -z "$scale" -s "$scale" "${gpu_arg[@]}" -j "2:$procs:$savers" -f png \
         || { tail -20 "$work/upscayl.log" >&2; die "Upscayl failed$(ram_hint)"; }
@@ -1900,7 +1910,7 @@ webp_last_delay() {   # webp_last_delay FILE TOTAL_MS
 say "Encoding $format..."
 resize="scale=${fit:-${out_w}:${out_h}}:flags=$downsampler,setsar=1$pad"
 dither=sierra2_4a enc_from=85
-if (( convert )); then enc_from=$pre; (( denoised )) || up_start=$SECONDS; fi
+if (( convert )); then enc_from=$pre; [[ -n $denoise ]] || up_start=$SECONDS; fi
 if (( nearest )); then
     resize="scale=$((base_w * scale)):$((base_h * scale)):flags=neighbor,setsar=1$pad"
     # Pixel art keeps its colours: no dithering in GIFs, and lossless WebP (lossy WebP
