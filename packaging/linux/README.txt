@@ -41,7 +41,8 @@ Requirements
 - Recommended: a dedicated GPU with 4 GB or more of video memory. Integrated GPUs and
   cards with less memory work, but more slowly.
 - zenity, for the settings and progress dialogs (most desktops have it; otherwise install it with your
-  package manager)
+  package manager). With python3's GTK bindings (python3-gi or python-gobject, usually already
+  there), the settings window shows only the choices the chosen task uses.
 
 
 Install

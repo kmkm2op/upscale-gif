@@ -25,7 +25,9 @@
 # Upscayl's upscaler, models and ffmpeg in bin/ and models/ next to this script; without
 # them it uses ffmpeg/ffprobe 7+ (8+ for animated WebP input) from PATH and an installed
 # Upscayl (distro package, .deb/.rpm, Snap, Flatpak). python3 is used to read Upscayl's
-# own settings (custom models folder, GPU ID); without it they are ignored.
+# own settings (custom models folder, GPU ID); without it they are ignored. With python3 and
+# PyGObject (GTK 3), the settings window shows only the fields the chosen task uses;
+# otherwise it's a zenity form (UPSCALE_GIF_DIALOG=zenity also chooses that).
 # To use another Upscayl install set UPSCAYL_BIN (path to upscayl-bin) and optionally
 # UPSCAYL_MODELS (folder of .param/.bin models).
 # An AppImage can be used after extracting it: ./Upscayl.AppImage --appimage-extract,
@@ -1283,6 +1285,195 @@ else
 fi
 [[ " ${formats[*]} " == *" $default_format "* ]] || default_format=${formats[0]}
 
+# --- GTK settings window -------------------------------------------------------------------
+read -r -d '' GTK_FORM_PY <<'PY' || true
+# The settings window with GTK 3 (python3 with PyGObject), like the Windows one: it shows
+# only the fields the chosen task uses, and model-list headings can't be chosen. The
+# fields come on stdin, one per line, separated by \x1f: "T text", "B button label",
+# "F key combo|entry label flags selected" (flags: task; upscale, denoise or same, for the
+# fields only that task, or only Convert and Denoise, use), then the field's items "I text"
+# or headings "H text"; "N flags text" adds a note. Prints the answers like zenity --forms;
+# exits 1 when cancelled and 3 when GTK can't be used (GTK_FORM_CHECK=1 only checks that).
+import os
+import sys
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib, Pango
+except Exception:
+    sys.exit(3)
+SEP = "\x1f"
+BUTTONS = {"upscale": "Upscale", "convert": "Convert", "denoise": "Denoise"}
+
+
+def read_spec(lines):
+    spec = {"text": "", "button": "OK", "fields": []}
+    for line in lines:
+        p = line.rstrip("\n").split(SEP)
+        if p[0] == "T":
+            spec["text"] = p[1]
+        elif p[0] == "B":
+            spec["button"] = p[1]
+        elif p[0] == "F":
+            spec["fields"].append({"key": p[1], "kind": p[2], "label": p[3],
+                                   "flags": p[4].split(","), "selected": int(p[5]), "items": []})
+        elif p[0] in ("I", "H"):
+            spec["fields"][-1]["items"].append((p[1], p[0] == "H"))
+        elif p[0] == "N":
+            spec["fields"].append({"kind": "note", "flags": p[1].split(","), "label": p[2]})
+    return spec
+
+
+def build(spec):
+    d = Gtk.Dialog(title="Upscale GIF")
+    d.set_position(Gtk.WindowPosition.CENTER)
+    d.set_resizable(False)
+    d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+    ok = d.add_button(spec["button"], Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.OK)
+    box = d.get_content_area()
+    box.set_border_width(12)
+    box.set_spacing(12)
+    text = Gtk.Label(xalign=0)
+    text.set_line_wrap(True)
+    text.set_max_width_chars(80)
+    t = spec["text"].replace("\\n", "\n")
+    try:
+        Pango.parse_markup(t, -1, "\0")
+        text.set_markup(t)
+    except GLib.Error:
+        text.set_text(t)
+    box.pack_start(text, False, False, 0)
+    grid = Gtk.Grid(row_spacing=6, column_spacing=12)
+    box.pack_start(grid, False, False, 0)
+    widgets, shown, task = [], [], None
+    for row, f in enumerate(spec["fields"]):
+        if f["kind"] == "note":
+            note = Gtk.Label(xalign=0)
+            note.set_line_wrap(True)
+            note.set_max_width_chars(80)
+            note.set_markup(f["label"].replace("\\n", "\n"))
+            grid.attach(note, 0, row, 2, 1)
+            shown.append((f["flags"], [note]))
+            continue
+        label = Gtk.Label(label=f["label"], xalign=0)
+        if f["kind"] == "combo":
+            store = Gtk.ListStore(str, str, bool)
+            for item, head in f["items"]:
+                m = GLib.markup_escape_text(item)
+                store.append([item, "<b>%s</b>" % m if head else m, not head])
+            w = Gtk.ComboBox.new_with_model(store)
+            cell = Gtk.CellRendererText()
+            w.pack_start(cell, True)
+            w.add_attribute(cell, "markup", 1)
+            w.add_attribute(cell, "sensitive", 2)
+            w.set_active(f["selected"] if 0 <= f["selected"] < len(store) else 0)
+        else:
+            w = Gtk.Entry(activates_default=True)
+        w.set_hexpand(True)
+        grid.attach(label, 0, row, 1, 1)
+        grid.attach(w, 1, row, 1, 1)
+        widgets.append((f, w))
+        shown.append((f["flags"], [label, w]))
+        if "task" in f["flags"]:
+            task = w
+
+    def task_name():
+        return task.get_model()[task.get_active()][0].split()[0].lower()
+
+    # Only the fields the chosen task uses are shown (the window shrinks to fit)
+    def sync(*_):
+        t = task_name()
+        for flags, ws in shown:
+            show = not ({"upscale", "denoise", "same"} & set(flags)) or t in flags or (
+                "same" in flags and t in ("convert", "denoise"))
+            for w in ws:
+                w.set_visible(show)
+        ok.set_label(BUTTONS.get(t, spec["button"]))
+
+    d.show_all()
+    if task is not None:
+        task.connect("changed", sync)
+        sync()
+
+    def answers():
+        out = []
+        for f, w in widgets:
+            if f["kind"] == "combo":
+                i = w.get_active()
+                out.append(w.get_model()[i][0] if i >= 0 else "")
+            else:
+                out.append(w.get_text())
+        return SEP.join(out)
+
+    return d, answers
+
+
+def main():
+    if not Gtk.init_check(sys.argv)[0]:
+        sys.exit(3)
+    if os.environ.get("GTK_FORM_CHECK"):
+        sys.exit(0)
+    d, answers = build(read_spec(sys.stdin))
+    r = d.run()
+    out = answers()
+    d.destroy()
+    if r != Gtk.ResponseType.OK:
+        sys.exit(1)
+    print(out)
+
+
+if __name__ == "__main__":
+    main()
+PY
+# gtk_form TEXT BUTTON [FLAGS NOTE]: shows the fields in keys/fields (built as for zenity
+# --forms) in the GTK window, with an optional note shown for FLAGS, and prints the answers
+# the same way. Returns 3 when it can't be used (no
+# python3, PyGObject or GTK 3, or no display it can open); UPSCALE_GIF_DIALOG=zenity skips it.
+gtk_ok=""
+gtk_usable() {
+    [[ -n $gtk_ok ]] || { [[ ${UPSCALE_GIF_DIALOG:-} != zenity ]] && have python3 \
+        && GTK_FORM_CHECK=1 python3 -c "$GTK_FORM_PY" 2>/dev/null && gtk_ok=yes || gtk_ok=no; }
+    [[ $gtk_ok == yes ]]
+}
+gtk_form() {
+    gtk_usable || return 3
+    local i=0 k=0 a key flags sel first j it its=()
+    {
+        printf 'T\x1f%s\n' "${1//$'\n'/\\n}"
+        printf 'B\x1f%s\n' "$2"
+        while (( i < ${#fields[@]} )); do
+            a=${fields[i]} key=${keys[k]} flags="" sel=0
+            case $key in
+                task) flags=task ;;
+                model | size | custom | downsampler | gpu) flags=upscale ;;
+                denoise) flags=denoise ;;
+                temp) flags=$temp_flags ;;
+            esac
+            if [[ $a == --add-combo=* ]]; then
+                IFS='|' read -r -a its <<<"${fields[i + 1]#--combo-values=}"
+                # The model list starts with the last-used model for zenity, which selects the
+                # first item; here that model is selected in its place instead
+                if [[ $key == model ]]; then
+                    first=${its[0]} its=("${its[@]:1}")
+                    for j in "${!its[@]}"; do [[ ${its[j]} != "$first" ]] || { sel=$j; break; }; done
+                fi
+                printf 'F\x1f%s\x1fcombo\x1f%s\x1f%s\x1f%s\n' "$key" "${a#--add-combo=}" "$flags" "$sel"
+                for it in "${its[@]}"; do
+                    if [[ $it == "$MODEL_HEAD"* ]]; then printf 'H\x1f%s\n' "$it"; else printf 'I\x1f%s\n' "$it"; fi
+                done
+                i=$((i + 2))
+            else
+                printf 'F\x1f%s\x1fentry\x1f%s\x1f%s\x1f0\n' "$key" "${a#--add-entry=}" "$flags"
+                i=$((i + 1))
+            fi
+            k=$((k + 1))
+            # (the custom-width note goes under its field)
+            [[ $key != custom || -z ${4:-} ]] || printf 'N\x1f%s\x1f%s\n' "$3" "${4//$'\n'/\\n}"
+        done
+    } | python3 -c "$GTK_FORM_PY" 2>/dev/null
+}
+
 # --- Settings window (only for what wasn't given on the command line) ----------------
 # (Convert and Denoise keep the original size, so they don't need one)
 same_size() { [[ $model == "$CONVERT" || $model == "$DENOISE" ]]; }
@@ -1438,7 +1629,7 @@ Leave empty to use <i>Output size</i>.</small>"
             [[ -n ${DENOISE_DESC[$d]:-} && " ${denoise_items[*]} " != *" $d — "* ]] || continue
             denoise_items+=("$d — ${DENOISE_DESC[$d]}")
         done
-        field denoise --add-combo="Denoise strength (Denoise task only)" --combo-values="$(join "${denoise_items[@]}")"
+        field denoise --add-combo="Denoise strength" --combo-values="$(join "${denoise_items[@]}")"
     fi
     (( ${#gpu_items[@]} )) && field gpu --add-combo="GPU" --combo-values="$(join "${gpu_items[@]}")"
     # RAM for the temporary files, only offered when they fit in half the available memory
@@ -1454,9 +1645,21 @@ Leave empty to use <i>Output size</i>.</small>"
         done
         field temp --add-combo="Temporary files" --combo-values="$(join "${temp_items[@]}")"
     fi
-    form=$(zenity --forms --title="Upscale GIF" --width=480 --separator=$'\x1f' \
-        --text="<b>$(basename "$input")</b>\n$about\n$space_note$warn${task_help:+\n\n$task_help}${custom_help:+\n\n$custom_help}" \
-        "${fields[@]}") || exit 0
+    case $model in "$CONVERT") button=Convert ;; "$DENOISE") button=Denoise ;; *) button=Upscale ;; esac
+    temp_flags=""
+    rc=3
+    if gtk_usable; then
+        # The GTK window shows only the fields the chosen task uses, and the custom-width help
+        # under its field, so the task help isn't needed
+        form_text="<b>$(basename "$input")</b>\n$about\n$space_note$warn"
+        rc=0; form=$(gtk_form "$form_text" "$button" upscale "$custom_help") || rc=$?
+    fi
+    form_text="<b>$(basename "$input")</b>\n$about\n$space_note$warn${task_help:+\n\n$task_help}${custom_help:+\n\n$custom_help}"
+    if (( rc == 3 )); then
+        form=$(zenity --forms --title="Upscale GIF" --width=480 --separator=$'\x1f' --text="$form_text" "${fields[@]}") || exit 0
+    elif (( rc )); then
+        exit 0
+    fi
     IFS=$'\x1f' read -r -a answers <<<"$form"
     declare -A answer=()
     for i in "${!keys[@]}"; do answer[${keys[$i]}]=${answers[$i]:-}; done

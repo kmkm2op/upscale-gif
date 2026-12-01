@@ -240,6 +240,8 @@ function Select-InputFile([string]$Dir) {
 }
 # Fields: @{ Label = '...'; Items = @(...) } for a list (returns the chosen index), or
 # @{ Label = '...' } for a text box (returns its text); an optional Tip adds a tooltip.
+# @{ Note = '...' } adds text across the window (no answer). Tasks = @(...) marks the task
+# list; UpscaleOnly or DenoiseOnly fields are shown only for that task.
 # Returns $null when cancelled.
 function Show-Settings([string]$Info, [object[]]$Fields) {
     Use-Forms
@@ -260,6 +262,15 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $taskBox = $null; $taskNames = @(); $upscaleOnly = New-Object Collections.Generic.List[object]
     $denoiseOnly = New-Object Collections.Generic.List[object]
     foreach ($f in $Fields) {
+        if ($f.ContainsKey('Note')) {
+            # A note across both columns (not an answer)
+            $n = New-Object Windows.Forms.Label
+            $n.Text = $f.Note; $n.AutoSize = $true; $n.MaximumSize = New-Object Drawing.Size(520, 0)
+            $n.Margin = New-Object Windows.Forms.Padding(3, 0, 3, 6)
+            $table.Controls.Add($n, 0, $row); $table.SetColumnSpan($n, 2)
+            if ($f.UpscaleOnly) { $upscaleOnly.Add($n) }
+            $row++; continue
+        }
         $l = New-Object Windows.Forms.Label
         $l.Text = $f.Label; $l.AutoSize = $true; $l.Anchor = 'Left'
         if ($f.ContainsKey('Items')) {
@@ -302,11 +313,14 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $table.Controls.Add($buttons, 0, $row); $table.SetColumnSpan($buttons, 2)
     $form.Controls.Add($table); $form.AcceptButton = $ok; $form.CancelButton = $cancel
     if ($taskBox) {
-        # Fields another task doesn't use are greyed out; the button says what will happen
+        # Only the fields the chosen task uses are shown (the window shrinks to fit); the button
+        # says what will happen
         $sync = {
             $t = $taskNames[$taskBox.SelectedIndex]
-            foreach ($u in $upscaleOnly) { $u.Enabled = $t -eq 'upscale' }
-            foreach ($u in $denoiseOnly) { $u.Enabled = $t -eq 'denoise' }
+            $table.SuspendLayout()
+            foreach ($u in $upscaleOnly) { $u.Visible = $t -eq 'upscale' }
+            foreach ($u in $denoiseOnly) { $u.Visible = $t -eq 'denoise' }
+            $table.ResumeLayout()
             $ok.Text = @{ upscale = 'Upscale'; convert = 'Convert'; denoise = 'Denoise' }[$t]
         }.GetNewClosure()
         $taskBox.Add_SelectedIndexChanged($sync); & $sync
@@ -2123,7 +2137,7 @@ function Invoke-Main {
         # Only ask for what the command line didn't settle
         $fields = @(); $keys = @()
         $askSize = -not $width -and -not $height -and -not (Test-SameSize $model)
-        # Convert and Denoise grey out what only upscaling uses
+        # Convert and Denoise hide what only upscaling uses
         if (-not $model) {
             $fields += @{ Label = 'Task'; Items = $taskItems; Tasks = $taskValues }; $keys += 'task'
             # (the last-used model is selected; item 0 is always a heading)
@@ -2133,6 +2147,7 @@ function Invoke-Main {
         if ($askSize) {
             $fields += @{ Label = 'Output size'; Items = $sizeItems; UpscaleOnly = $true }; $keys += 'size'
             $fields += @{ Label = 'Custom width in pixels (optional)'; Tip = $customHelp; UpscaleOnly = $true }; $keys += 'custom'
+            $fields += @{ Note = $customHelp; UpscaleOnly = $true }
         }
         if (-not $format) { $fields += @{ Label = 'Format'; Items = $formatItems }; $keys += 'format' }
         $qualityValues = @()
@@ -2159,7 +2174,6 @@ function Invoke-Main {
         }
         if ($gpuItems) { $fields += @{ Label = 'GPU'; Items = $gpuItems; UpscaleOnly = $true }; $keys += 'gpu' }
         $text = "$name`n$about`n$spaceNote$warn"
-        if ($askSize) { $text += "`n`n$customHelp" }
         $result = Show-Settings $text $fields
         if ($null -eq $result) { return 0 }
         $answer = @{}

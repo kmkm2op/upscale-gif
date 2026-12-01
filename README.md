@@ -99,7 +99,9 @@ action and the `upscale-gif` command.
 
 You need a GPU with a Vulkan driver (see [GPU](#gpu)) for the AI models. On Linux you also need glibc 2.35+ (Ubuntu 22.04,
 Debian 12, Fedora 36 or newer) and `zenity` for the settings and progress dialogs (`kdialog` is used for the file
-picker when available).
+picker when available). With python3 and its GTK bindings (PyGObject, on most desktops
+already; `python3-gi` on Debian/Ubuntu, `python-gobject` on Arch), the settings window shows
+only the choices the chosen task uses; without them it's a zenity form with all of them.
 
 Run `upscale-gif -c` to see what was detected.
 
@@ -109,7 +111,8 @@ The script also works on its own (`make install PREFIX=~/.local`, or copy `upsca
 onto your `PATH`). It then needs bash 4+, GNU coreutils, ffmpeg/ffprobe 7+ (8+ for
 animated WebP input) with `gif`, `libx264`, `libvpx-vp9` and `libaom-av1`, and an
 installed Upscayl (distro package, .deb/.rpm, Snap, Flatpak, or an extracted AppImage).
-python3 is optional: it reads Upscayl's own settings (custom models folder, GPU ID).
+python3 is optional: it reads Upscayl's own settings (custom models folder, GPU ID), and with
+PyGObject it shows the settings window that adapts to the task (see above).
 
 ## Building the release packages
 
@@ -155,8 +158,9 @@ Anything you don't give on the command line is asked for:
 - No model, size or format: a settings window opens. It shows the source size, frame count,
   duration, fps and the temporary space needed. Its first choice, **Task**, is *Upscale*,
   *Convert* (change the format only, at the same size and without AI) or *Denoise* (reduce
-  grain and noise, at the same size and without AI). The model and size choices are only for
-  Upscale, and **Denoise strength** only for Denoise. The model list is grouped by use: General, Photos, Compressed or
+  grain and noise, at the same size and without AI). Only the choices the task uses are shown:
+  model, size and downsampler for Upscale, **Denoise strength** for Denoise. (On Linux this
+  needs PyGObject; the zenity form instead shows all of them and says which are used.) The model list is grouped by use: General, Photos, Compressed or
   noisy pictures, Anime, cartoons and digital art, Pixel art, and Other models (your custom
   ones); choosing a group's heading picks its first model. The size list offers 2×/3×/4×,
   720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, and with more than one
