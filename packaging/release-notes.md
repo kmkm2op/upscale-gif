@@ -1,3 +1,23 @@
+## What's new in 0.4.0
+
+- **Denoise task:** next to *Upscale* and *Convert*, *Denoise* reduces grain and noise
+  without changing the size: *light* (fast, hqdn3d) or *strong* (slower, nlmeans).
+  Transparency is kept. On the command line: `-m denoise`, or `-n light|strong`.
+- **Settings window shows only what matters:** fields the chosen task doesn't use are
+  hidden (the model and size only for *Upscale*, the strength only for *Denoise*). On Linux
+  this needs PyGObject (python-gobject), which most GTK desktops have; without it the
+  zenity window is used as before.
+- **No more running out of memory:** long or large inputs are upscaled in batches that fit
+  in the available RAM. Before, a long 1440p video could fill the memory and be killed.
+- **Exact frame rate in MP4, WebM and AVIF:** a 48 fps input now reports exactly 48 fps (an
+  extra copy of the last frame skewed it), and WebM no longer claims "90000 fps" in mpv and
+  other players.
+- **Better lossy animated WebP:** every frame is now stored whole. libwebp's animation
+  encoder kept 8×8 blocks of the previous frame in smooth gradients, which looked blocky
+  at any quality, and Qt viewers such as Gwenview showed transparent areas as opaque. Files
+  are about a quarter larger. Lossless WebP is unchanged.
+- **Windows:** *Convert* no longer uses the size chosen for *Upscale*.
+
 ## What's new in 0.3.0
 
 - **Smaller GIFs:** AI upscaling redraws still areas slightly differently in every frame,
