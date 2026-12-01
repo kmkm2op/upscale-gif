@@ -29,7 +29,8 @@ The output keeps every frame's original timing, its transparency and its audio.
    (4× for the built-in models). The pixel-art choices, converting and denoising skip this
    step; [denoising](#denoising-only-denoise) reduces grain and noise instead.
 4. Downsamples to the size you chose (Lanczos by default; see [Downsamplers](#downsamplers)), then reassembles the frames with their
-   original durations.
+   original durations: the output has the same number of frames, the same length and the
+   same frame rate as the input.
 5. Encodes the result:
 
 | Format | Codec      | Transparency           | Audio |

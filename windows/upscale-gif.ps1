@@ -1802,6 +1802,28 @@ function Set-WebpLastDelay([string]$File, [long]$TotalMs) {
     } finally { $fs.Dispose() }
 }
 
+# The frames are on a 1/90000 s grid, so ffmpeg writes a WebM DefaultDuration of 11 us
+# ("90000 fps", which mpv and others show). WebM times every frame from its own timestamp
+# anyway, so such a too-short one (under 1 ms, the WebM timestamp step) becomes an EBML Void
+# element of the same size: players then work the rate out from the timestamps.
+function Edit-WebmDefaultDuration([string]$File) {
+    $fs = New-Object IO.FileStream($File, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+    try {
+        $b = New-Object byte[] ([math]::Min($fs.Length, 65536))
+        $n = $fs.Read($b, 0, $b.Length)
+        for ($i = 0; $i + 4 -lt $n; $i++) {
+            if ($b[$i] -ne 0x23 -or $b[$i + 1] -ne 0xE3 -or $b[$i + 2] -ne 0x83 -or $b[$i + 3] -lt 0x80) { continue }
+            $l = $b[$i + 3] - 0x80
+            if ($l -gt 8 -or $i + 4 + $l -gt $n) { continue }
+            $v = 0.0; for ($k = 0; $k -lt $l; $k++) { $v = $v * 256 + $b[$i + 4 + $k] }
+            if ($v -ge 1000000) { continue }
+            $void = New-Object byte[] (4 + $l)
+            $void[0] = 0xEC; $void[1] = [byte](0x80 + $l + 2)
+            [void]$fs.Seek($i, 'Begin'); $fs.Write($void, 0, $void.Length)
+        }
+    } finally { $fs.Dispose() }
+}
+
 # Pixel grid of enlarged pixel art (see $PixelGridCode): @(sizeX, sizeY, offsetX, offsetY) or
 # $null. Looks at up to 6 frames and the middle 480x480 pixels.
 function Get-PixelGrid([string]$File, [int]$Stream, [long]$W, [long]$H, [string]$TempDir) {
@@ -2575,8 +2597,9 @@ function Invoke-Main {
         # --- Reassemble with each frame's original timing ---
         # The concat demuxer takes its time base from the images (1/25 s by default), which
         # would round every timestamp to 0.04 s; 1/90000 s is exact for all common frame rates.
-        # The last entry's duration is ignored (it lasts one tick), so GIF sets the final delay
-        # directly and the other formats end with a one-tick copy of the last frame.
+        # The frames' own lengths aren't kept (each lasts one tick; only the start times count),
+        # so the last frame's length is set afterwards: GIF with the final delay, WebP in the
+        # file (Set-WebpLastDelay), and MP4, WebM and AVIF on its packet ($lastFrameFix).
         $sb = New-Object Text.StringBuilder
         $frame = {
             param($n)
@@ -2590,11 +2613,19 @@ function Invoke-Main {
                 & $frame ($i + 1)
                 [void]$sb.Append("duration $(Num $durations[$i])`n")
             }
-            if ($format -notmatch '^(gif|webp)$') { & $frame $count }
             [IO.File]::WriteAllText($list, $sb.ToString(), (New-Object Text.UTF8Encoding $false))
         }
         & $writeList
         $finalDelay = [string][long][math]::Round($durations[$count - 1] * 100, [MidpointRounding]::AwayFromZero)
+        # The last frame's length goes on the packets that end the video: the last one shown,
+        # and in MP4 also the last one stored when that's another one (with H.264 B-frames), so
+        # that the length and the average frame rate players report are exact. (When it's the
+        # same one, the length wins; the average MP4 reports can then be a little off.) A copy
+        # of the last frame added instead made the frame count one too many. setts keeps PTS
+        # and DTS as they are.
+        $sum = 0.0; foreach ($d in $durations) { $sum += $d }
+        $lastStart = Num ($sum - $durations[$count - 1]); $totalS = Num $sum
+        $lastFrameFix = @('-bsf:v', "setts=pts=PTS:dts=DTS:duration=if(gte(PTS*TB\,$lastStart-0.0005)\,($totalS-$lastStart)/TB\,if(eq(N\,$($count - 1))\,$totalS/TB-DTS+STARTDTS\,DURATION))")
 
         Write-Host "Encoding $format..."
         $resize = "scale=$(if ($fit) { $fit } else { "${outW}:${outH}" }):flags=$downsampler,setsar=1$pad"
@@ -2683,17 +2714,17 @@ function Invoke-Main {
             'mp4' {
                 # H.264 has no alpha: transparent areas become black
                 $a = $in + $audio + @('-fps_mode', 'vfr', '-vf', "$resize,format=rgba,premultiply=inplace=1,format=yuv420p",
-                    '-c:v', 'libx264', '-preset', 'slow', '-crf', "$crfX264", '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', $outFile)
+                    '-c:v', 'libx264', '-preset', 'slow', '-crf', "$crfX264") + $lastFrameFix + @('-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', $outFile)
             }
             'webm' {
                 $opus = if ($script:Encoders.Contains('libopus')) { 'libopus' } else { 'libvorbis' }
                 $a = $in + $audio + @('-fps_mode', 'vfr', '-vf', $resize, '-pix_fmt', 'yuva420p',
-                    '-c:v', 'libvpx-vp9', '-crf', "$crfVp9", '-b:v', '0', '-row-mt', '1', '-auto-alt-ref', '0', '-c:a', $opus, '-b:a', '160k', '-f', 'webm', $outFile)
+                    '-c:v', 'libvpx-vp9', '-crf', "$crfVp9", '-b:v', '0', '-row-mt', '1', '-auto-alt-ref', '0') + $lastFrameFix + @('-c:a', $opus, '-b:a', '160k', '-f', 'webm', $outFile)
             }
             'avif' {
                 # AVIF stores transparency as a second AV1 stream
                 $a = $in + @('-fps_mode', 'vfr', '-filter_complex', "[0:v]$resize,format=yuva444p,split[c][a];[a]alphaextract[al]",
-                    '-map', '[c]', '-map', '[al]', '-c:v', 'libaom-av1', '-crf', "$crfAom", '-cpu-used', '6', '-row-mt', '1', '-pix_fmt:0', 'yuv444p') + $single + @('-f', 'avif', $outFile)
+                    '-map', '[c]', '-map', '[al]', '-c:v', 'libaom-av1', '-crf', "$crfAom", '-cpu-used', '6', '-row-mt', '1', '-pix_fmt:0', 'yuv444p') + $single + $lastFrameFix + @('-f', 'avif', $outFile)
             }
             'png' {
                 $a = $in + @('-vf', $resize, '-frames:v', '1', '-update', '1', '-f', 'image2', $outFile)
@@ -2718,6 +2749,7 @@ function Invoke-Main {
         if ($format -eq 'webp' -and -not $still) {
             Set-WebpLastDelay $outFile ([long][math]::Round(($durations | Measure-Object -Sum).Sum * 1000, [MidpointRounding]::AwayFromZero))
         }
+        if ($format -eq 'webm') { Edit-WebmDefaultDuration $outFile }
     } finally {
         Close-Progress
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
