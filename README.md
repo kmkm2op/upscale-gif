@@ -73,6 +73,11 @@ diffusion) one, which spreads every change into the still pixels around it: vide
 comes out a fifth of the size, with a fine pattern and a little banding. Pixel art is
 always exact.
 
+Lossy animated WebP (below 100%) stores every frame whole. libwebp's animation encoder would
+reuse 8×8 blocks of the previous frame wherever the colours differ only slightly, and in
+smooth gradients those stale blocks show as blockiness at any quality; whole frames cost
+about a quarter more space. Lossless WebP stores only what changed, exactly.
+
 Temporary frames go to `~/.cache/upscale-gif.XXXXXX` (or `$XDG_CACHE_HOME`), not `/tmp`,
 because they can take several GB. That folder is deleted when the script exits.
 

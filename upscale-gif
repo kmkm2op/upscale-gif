@@ -2095,7 +2095,7 @@ fi
 # round every timestamp to 0.04 s; 1/90000 s is exact for all common frame rates. The
 # frames' own lengths aren't kept (each lasts one tick; only the start times count), so the
 # last frame's length is set afterwards: GIF with the final delay, WebP in the file
-# (webp_last_delay), and MP4, WebM and AVIF on its packet (last_frame_fix).
+# (webp_fix), and MP4, WebM and AVIF on its packet (last_frame_fix).
 list=$work/frames.txt
 frame() {
     local p=$scaled/$(printf %06d "$1").png
@@ -2118,11 +2118,13 @@ read -r last_start total_s < <(printf '%s\n' "${durations[@]}" | awk '{ s += $1;
 last_frame_fix=(-bsf:v "setts=pts=PTS:dts=DTS:duration=if(gte(PTS*TB\\,$last_start-0.0005)\\,($total_s-$last_start)/TB\\,if(eq(N\\,$((count - 1)))\\,$total_s/TB-DTS+STARTDTS\\,DURATION))")
 
 # ffmpeg doesn't pass the last frame's length to libwebp, which then uses the average frame
-# length. The delay is a 24-bit millisecond field in each ANMF chunk, 20 bytes after the
-# chunk's start, so the last one is set here directly: to the total length minus the frames
+# length (or none). The delay is a 24-bit millisecond field in each ANMF chunk, 20 bytes after
+# the chunk's start, so the last one is set here directly: to the total length minus the frames
 # before it, because libwebp merges identical frames and the last one may stand for several.
-webp_last_delay() {   # webp_last_delay FILE TOTAL_MS
-    local f=$1 ms=$2 size off=12 last="" h len d before=0 prev=0
+# With REPLACE=1 every frame's flags byte (the one after the delay) becomes "don't blend": the
+# frames are then complete pictures that replace the previous one, also where transparent.
+webp_fix() {   # webp_fix FILE TOTAL_MS [REPLACE]
+    local f=$1 ms=$2 replace=${3:-0} size off=12 last="" h len d before=0 prev=0
     size=$(stat -c %s "$f")
     while (( off + 8 <= size )); do
         read -ra h < <(od -An -tu1 -j "$off" -N 8 "$f")
@@ -2130,6 +2132,7 @@ webp_last_delay() {   # webp_last_delay FILE TOTAL_MS
         if (( h[0] == 65 && h[1] == 78 && h[2] == 77 && h[3] == 70 )); then   # "ANMF"
             read -ra d < <(od -An -tu1 -j $((off + 20)) -N 3 "$f")
             before=$(( before + prev )) prev=$(( d[0] | d[1] << 8 | d[2] << 16 )) last=$off
+            (( ! replace )) || printf '\x02' | dd of="$f" bs=1 seek=$((off + 23)) conv=notrunc status=none
         fi
         off=$(( off + 8 + len + (len & 1) ))
     done
@@ -2269,11 +2272,18 @@ case $format in
     webp)
         if (( still )); then
             encode ffmpeg "${in[@]}" -vf "$resize" -c:v libwebp "${webp_opts[@]}" -frames:v 1 -f webp "$output"
-        else
-            pix=yuva420p; (( quality < 100 && ! nearest )) || pix=bgra
-            encode ffmpeg "${in[@]}" -fps_mode vfr -vf "$resize" -pix_fmt "$pix" -c:v libwebp_anim "${webp_opts[@]}" \
+        elif (( quality < 100 && ! nearest )); then
+            # Lossy: every frame is encoded whole (libwebp, muxed by ffmpeg). libwebp_anim would
+            # keep 8x8 blocks of the previous frame where the colours differ only a little, and
+            # in smooth gradients those stale blocks show as blockiness at any quality.
+            encode ffmpeg "${in[@]}" -fps_mode vfr -vf "$resize" -pix_fmt yuva420p -c:v libwebp "${webp_opts[@]}" \
                 -loop 0 -f webp "$output"
-            webp_last_delay "$output" "$total_ms"
+            webp_fix "$output" "$total_ms" 1
+        else
+            # Lossless: libwebp_anim stores only what changed, exactly
+            encode ffmpeg "${in[@]}" -fps_mode vfr -vf "$resize" -pix_fmt bgra -c:v libwebp_anim "${webp_opts[@]}" \
+                -loop 0 -f webp "$output"
+            webp_fix "$output" "$total_ms"
         fi ;;
 esac
 [[ $format != webm ]] || webm_no_default_duration "$output"

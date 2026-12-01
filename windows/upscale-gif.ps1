@@ -1777,10 +1777,12 @@ function Show-Check {
 }
 
 # ffmpeg doesn't pass the last frame's length to libwebp, which then uses the average frame
-# length. The delay is a 24-bit millisecond field in each ANMF chunk, 20 bytes after the
-# chunk's start, so the last one is set here directly: to the total length minus the frames
+# length (or none). The delay is a 24-bit millisecond field in each ANMF chunk, 20 bytes after
+# the chunk's start, so the last one is set here directly: to the total length minus the frames
 # before it, because libwebp merges identical frames and the last one may stand for several.
-function Set-WebpLastDelay([string]$File, [long]$TotalMs) {
+# With -Replace every frame's flags byte (the one after the delay) becomes "don't blend": the
+# frames are then complete pictures that replace the previous one, also where transparent.
+function Edit-WebpTiming([string]$File, [long]$TotalMs, [switch]$Replace) {
     $fs = New-Object IO.FileStream($File, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
     try {
         $h = New-Object byte[] 8; $d = New-Object byte[] 3
@@ -1792,6 +1794,7 @@ function Set-WebpLastDelay([string]$File, [long]$TotalMs) {
             if ([Text.Encoding]::ASCII.GetString($h, 0, 4) -eq 'ANMF') {
                 [void]$fs.Seek($off + 20, 'Begin'); [void]$fs.Read($d, 0, 3)
                 $before += $prev; $prev = [long]$d[0] + ([long]$d[1] -shl 8) + ([long]$d[2] -shl 16); $last = $off
+                if ($Replace) { [void]$fs.Seek($off + 23, 'Begin'); $fs.WriteByte(2) }
             }
             $off += 8 + $len + ($len -band 1)
         }
@@ -2599,7 +2602,7 @@ function Invoke-Main {
         # would round every timestamp to 0.04 s; 1/90000 s is exact for all common frame rates.
         # The frames' own lengths aren't kept (each lasts one tick; only the start times count),
         # so the last frame's length is set afterwards: GIF with the final delay, WebP in the
-        # file (Set-WebpLastDelay), and MP4, WebM and AVIF on its packet ($lastFrameFix).
+        # file (Edit-WebpTiming), and MP4, WebM and AVIF on its packet ($lastFrameFix).
         $sb = New-Object Text.StringBuilder
         $frame = {
             param($n)
@@ -2738,16 +2741,21 @@ function Invoke-Main {
             'webp' {
                 if ($still) {
                     $a = $in + @('-vf', $resize, '-c:v', 'libwebp') + $webpOpts + @('-frames:v', '1', '-f', 'webp', $outFile)
+                } elseif ($q -lt 100 -and -not $nearestMode) {
+                    # Lossy: every frame is encoded whole (libwebp, muxed by ffmpeg). libwebp_anim would
+                    # keep 8x8 blocks of the previous frame where the colours differ only a little, and
+                    # in smooth gradients those stale blocks show as blockiness at any quality.
+                    $a = $in + @('-fps_mode', 'vfr', '-vf', $resize, '-pix_fmt', 'yuva420p', '-c:v', 'libwebp') + $webpOpts + @('-loop', '0', '-f', 'webp', $outFile)
                 } else {
-                    $pix = if ($q -lt 100 -and -not $nearestMode) { 'yuva420p' } else { 'bgra' }
-                    $a = $in + @('-fps_mode', 'vfr', '-vf', $resize, '-pix_fmt', $pix, '-c:v', 'libwebp_anim') + $webpOpts + @('-loop', '0', '-f', 'webp', $outFile)
+                    # Lossless: libwebp_anim stores only what changed, exactly
+                    $a = $in + @('-fps_mode', 'vfr', '-vf', $resize, '-pix_fmt', 'bgra', '-c:v', 'libwebp_anim') + $webpOpts + @('-loop', '0', '-f', 'webp', $outFile)
                 }
             }
         }
         $w = New-Watch $encFrom 100 "Encoding $format, frame {0} of {1}" $count -ProgressFile $progressFile -Eta 'eta-started'
         if ((Invoke-Tool $script:FFmpeg $a -Watch $w).Code -ne 0) { Fail "ffmpeg could not encode $format" }
         if ($format -eq 'webp' -and -not $still) {
-            Set-WebpLastDelay $outFile ([long][math]::Round(($durations | Measure-Object -Sum).Sum * 1000, [MidpointRounding]::AwayFromZero))
+            Edit-WebpTiming $outFile ([long][math]::Round(($durations | Measure-Object -Sum).Sum * 1000, [MidpointRounding]::AwayFromZero)) -Replace:($q -lt 100 -and -not $nearestMode)
         }
         if ($format -eq 'webm') { Edit-WebmDefaultDuration $outFile }
     } finally {
