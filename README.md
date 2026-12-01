@@ -469,6 +469,12 @@ to the drive anyway. `upscale-gif -c` shows the current limit. Leave it on Disk 
 gaming: a game pushed into swap stutters. The Windows version always uses the drive
 (`%TEMP%`, or `UPSCALE_GIF_TEMP`).
 
+Memory use is kept in check either way. Upscayl holds every upscaled frame in memory until
+it's saved, so large or long inputs are upscaled in batches that fit in a third of the
+memory available at the start (each batch restarts Upscayl, which costs a few seconds), and
+GIF colours are chosen in a separate pass, so the frames don't all have to be held at once.
+A 1080p clip upscaled to 7680×4320 used about 7 GB at most.
+
 ## Notes
 
 - A file with many frames takes a while: each frame is a separate AI upscale. The settings

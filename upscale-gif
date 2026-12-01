@@ -2050,6 +2050,22 @@ if (( ${#grid_args[@]} )); then
 fi
 
 # --- Upscale ------------------------------------------------------------------------------
+# All the frames in one go, or $batch at a time: each batch is moved to its own folder (the
+# frames aren't needed after upscaling), so the disk space they take is freed as it goes
+upscale_frames() {
+    local i=1 n b=$work/batch up=""
+    if (( batch >= count )); then "$UPSCAYL" -i "$work/frames" "${up_args[@]}"; return; fi
+    # Cancelling stops the running Upscayl too
+    trap '[[ -z $up ]] || kill "$up" 2>/dev/null; exit 1' TERM
+    while (( i <= count )); do
+        rm -rf "$b"; mkdir "$b"
+        for ((n = i; n < i + batch && n <= count; n++)); do mv "$work/frames/$(printf %06d "$n").png" "$b/"; done
+        "$UPSCAYL" -i "$b" "${up_args[@]}" & up=$!
+        wait "$up" || return 1
+        up="" i=$n
+    done
+    rm -rf "$b"
+}
 if (( ! nearest && ! convert )); then
     say "Upscaling $count frames with $model..."
     gpu_arg=(); [[ $gpu == auto ]] || gpu_arg=(-g "$gpu")
@@ -2058,10 +2074,17 @@ if (( ! nearest && ! convert )); then
     # count per GPU.
     procs=2; [[ $gpu == auto ]] || { procs=${gpu//[0-9]/}; procs=$(printf '2%.0s' $(seq 0 ${#procs}) | sed 's/./&,/g; s/,$//'); }
     savers=$(nproc 2>/dev/null || echo 4); (( savers >= 2 )) || savers=2; (( savers <= 16 )) || savers=16
+    up_args=(-o "$work/upscaled" -m "${MODEL_DIR[$model]}" -n "$model" -z "$scale" -s "$scale" "${gpu_arg[@]}" -j "2:$procs:$savers" -f png)
+    # Upscayl keeps every upscaled frame in memory until it's saved, and saving is slower than
+    # upscaling, so a long run of large frames can fill the memory (about 9 bytes per output
+    # pixel per frame were measured). The frames then go in batches that fit in a third of the
+    # memory available now; each batch restarts Upscayl, which costs a few seconds.
+    avail=$(awk '/^MemAvailable:/ { print $2 * 1024 }' /proc/meminfo 2>/dev/null)
+    [[ $avail =~ ^[0-9]+$ ]] || avail=$(( 8 * 1024 ** 3 ))
+    batch=$(( avail / 3 / (src_w * scale * src_h * scale * 9) )); (( batch >= 2 )) || batch=2
+    (( batch < count )) && echo "Upscaling in batches of $batch frames, to fit in memory."
     up_start=$SECONDS
-    watch 3 85 "Upscaling frame %d of %d" count_upscaled eta "$work/upscayl.log" -- \
-        "$UPSCAYL" -i "$work/frames" -o "$work/upscaled" -m "${MODEL_DIR[$model]}" -n "$model" \
-        -z "$scale" -s "$scale" "${gpu_arg[@]}" -j "2:$procs:$savers" -f png \
+    watch 3 85 "Upscaling frame %d of %d" count_upscaled eta "$work/upscayl.log" -- upscale_frames \
         || { tail -20 "$work/upscayl.log" >&2; die "Upscayl failed$(ram_hint)"; }
     upscaled=$(count_upscaled)
     (( upscaled == count )) || { tail -20 "$work/upscayl.log" >&2; die "Upscayl produced $upscaled of $count frames$(ram_hint)"; }
@@ -2173,7 +2196,6 @@ hold_frames() {
         prev=$o
     done
 }
-# GIF output only appears at the end (the palette needs every frame first)
 encode() {
     watch "$enc_from" 100 "Encoding $format, frame %d of %d" count_encoded eta-started - -- "$@" \
         || die "ffmpeg could not encode $format$(ram_hint)"
@@ -2188,8 +2210,18 @@ if (( hold )); then
 fi
 case $format in
     gif)
-        encode ffmpeg "${in[@]}" -fps_mode vfr -filter_complex \
-            "[0:v]$resize,split[a][b];[a]palettegen=reserve_transparent=1:max_colors=$gif_colors[p];[b][p]paletteuse=dither=$dither:alpha_threshold=128" \
+        # The palette comes from a first pass over all the frames: done in one pass, ffmpeg
+        # keeps every frame in memory until the palette is ready (tens of GB for long or large
+        # animations). The result is the same.
+        pal_to=$(( (enc_from + 100) / 2 ))
+        watch "$enc_from" "$pal_to" "Choosing the GIF colours, frame %d of %d" count_encoded eta-started - -- \
+            ffmpeg "${in[@]}" -filter_complex \
+            "[0:v]$resize,split[a][b];[a]palettegen=reserve_transparent=1:max_colors=$gif_colors[p]" \
+            -map "[b]" -fps_mode passthrough -f null - -map "[p]" -update 1 "$work/palette.png" \
+            || die "ffmpeg could not encode $format$(ram_hint)"
+        enc_from=$pal_to
+        encode ffmpeg "${in[@]}" -i "$work/palette.png" -fps_mode vfr -filter_complex \
+            "[0:v]$resize[v];[v][1:v]paletteuse=dither=$dither:alpha_threshold=128" \
             -loop 0 -final_delay "$final_delay" -f gif "$output" ;;
     mp4)
         # H.264 has no alpha: transparent areas become black

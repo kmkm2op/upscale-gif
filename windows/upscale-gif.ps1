@@ -205,6 +205,17 @@ function Invoke-Tool {
     if ($Log) { [IO.File]::WriteAllText($Log, $out + $err) }
     New-Object PSObject -Property @{ Code = $p.ExitCode; Out = $out; Err = $err }
 }
+# Bytes of memory available for new work (on Linux, for testing, MemAvailable)
+function Get-AvailableMemory {
+    try {
+        if ($OnWindows) {
+            $o = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+            return [long]$o.FreePhysicalMemory * 1024
+        }
+        $m = Select-String -LiteralPath '/proc/meminfo' -Pattern '^MemAvailable:\s+(\d+)' -ErrorAction Stop
+        return [long]$m.Matches[0].Groups[1].Value * 1024
+    } catch { return [long]8GB }
+}
 function Lines([string]$Text) { @($Text -split "`r?`n" | Where-Object { $_ -ne '' }) }
 
 # --- Windows dialogs ------------------------------------------------------------------
@@ -2527,8 +2538,34 @@ function Invoke-Main {
             $procs = if ($gpu -eq 'auto') { '2' } else { (@($gpu.Split(',') | ForEach-Object { '2' })) -join ',' }
             $savers = [math]::Min([math]::Max([Environment]::ProcessorCount, 2), 16)
             $a += '-j', "2:${procs}:$savers", '-f', 'png'
+            # Upscayl keeps every upscaled frame in memory until it's saved, and saving is slower
+            # than upscaling, so a long run of large frames can fill the memory (about 9 bytes per
+            # output pixel per frame were measured). The frames then go in batches that fit in a
+            # third of the memory available now; each batch restarts Upscayl (a few seconds). Each
+            # batch is moved to its own folder, so the disk space taken is freed as it goes.
+            $avail = Get-AvailableMemory
+            $batch = [long][math]::Floor($avail / 3 / ([double]$srcW * $scale * $srcH * $scale * 9))
+            if ($batch -lt 2) { $batch = 2 }
+            if ($batch -lt $count) { Write-Host "Upscaling in batches of $batch frames, to fit in memory." }
             $script:UpClock = [Diagnostics.Stopwatch]::StartNew()
-            $r = Invoke-Tool $script:Upscayl $a -Log $log -Watch (New-Watch 3 85 'Upscaling frame {0} of {1}' $count -Dir $upscaled -Eta 'eta')
+            $w = New-Watch 3 85 'Upscaling frame {0} of {1}' $count -Dir $upscaled -Eta 'eta'
+            if ($batch -ge $count) {
+                $r = Invoke-Tool $script:Upscayl $a -Log $log -Watch $w
+            } else {
+                $b = Join-Path $work 'batch'
+                for ($i = 1; $i -le $count; $i += $batch) {
+                    if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
+                    [void](New-Item -ItemType Directory -Path $b)
+                    for ($n = $i; $n -lt $i + $batch -and $n -le $count; $n++) {
+                        $f = '{0:D6}.png' -f $n
+                        Move-Item -LiteralPath (Join-Path $frames $f) -Destination (Join-Path $b $f)
+                    }
+                    $ab = @($a); $ab[1] = $b
+                    $r = Invoke-Tool $script:Upscayl $ab -Log $log -Watch $w
+                    if ($r.Code -ne 0) { break }
+                }
+                Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue
+            }
             $tail = { (Get-Content -LiteralPath $log -Tail 20) -join "`n" }
             if ($r.Code -ne 0) { Write-Host (& $tail); Fail 'Upscayl failed' }
             $done = @(Get-ChildItem -LiteralPath $upscaled -Filter '*.png').Count
@@ -2628,8 +2665,19 @@ function Invoke-Main {
         $single = if ($still) { @('-frames:v', '1') } else { @() }   # a still AVIF, not a one-frame animation
         switch ($format) {
             'gif' {
-                $a = $in + @('-fps_mode', 'vfr', '-filter_complex',
-                    "[0:v]$resize,split[a][b];[a]palettegen=reserve_transparent=1:max_colors=$gifColors[p];[b][p]paletteuse=dither=${dither}:alpha_threshold=128",
+                # The palette comes from a first pass over all the frames: done in one pass,
+                # ffmpeg keeps every frame in memory until the palette is ready (tens of GB for
+                # long or large animations). The result is the same.
+                $palette = Join-Path $work 'palette.png'
+                $palTo = [int][math]::Floor(($encFrom + 100) / 2)
+                $p = $in + @('-filter_complex', "[0:v]$resize,split[a][b];[a]palettegen=reserve_transparent=1:max_colors=$gifColors[p]",
+                    '-map', '[b]', '-fps_mode', 'passthrough', '-f', 'null', '-', '-map', '[p]', '-update', '1', $palette)
+                $w = New-Watch $encFrom $palTo 'Choosing the GIF colours, frame {0} of {1}' $count -ProgressFile $progressFile -Eta 'eta-started'
+                if ((Invoke-Tool $script:FFmpeg $p -Watch $w).Code -ne 0) { Fail "ffmpeg could not encode $format" }
+                Remove-Item -LiteralPath $progressFile -ErrorAction SilentlyContinue
+                $encFrom = $palTo
+                $a = $in + @('-i', $palette, '-fps_mode', 'vfr', '-filter_complex',
+                    "[0:v]$resize[v];[v][1:v]paletteuse=dither=${dither}:alpha_threshold=128",
                     '-loop', '0', '-final_delay', $finalDelay, '-f', 'gif', $outFile)
             }
             'mp4' {
@@ -2665,7 +2713,6 @@ function Invoke-Main {
                 }
             }
         }
-        # GIF output only appears at the end (the palette needs every frame first)
         $w = New-Watch $encFrom 100 "Encoding $format, frame {0} of {1}" $count -ProgressFile $progressFile -Eta 'eta-started'
         if ((Invoke-Tool $script:FFmpeg $a -Watch $w).Code -ne 0) { Fail "ffmpeg could not encode $format" }
         if ($format -eq 'webp' -and -not $still) {
