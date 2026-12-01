@@ -1,3 +1,6 @@
+<!-- Every version's notes, newest first, then the Download section. The release workflow
+     publishes only the tagged version's "What's new" section and the Download section. -->
+
 ## What's new in 0.4.0
 
 - **Denoise task:** next to *Upscale* and *Convert*, *Denoise* reduces grain and noise
@@ -60,6 +63,23 @@
   *1× (original size)* choice; with 8× models transparent areas become black.
 - The notification when a file is saved shows it in its folder when clicked, or opens it.
 - Animated WebP output keeps the exact length of the original.
+
+## What's new in 0.1.1
+
+- **Temporary frames in RAM (Linux):** frames are kept in RAM (`/dev/shm`) when they fit in
+  half the available memory, which spares the drive; otherwise they go to `~/.cache`. New
+  option `-t auto|ram|disk`; `upscale-gif -c` shows the current limit, and errors suggest
+  `-t disk` if memory runs out.
+- **Long videos:** the docs and the warning shown for more than 500 frames now point to
+  dedicated video upscalers (Video2X, REAL Video Enhancer), which suit long videos better.
+- The docs make clear zenity is only needed for the Linux dialogs.
+
+## Initial release
+
+The first release of upscale-gif: upscales GIFs, animated WebP/AVIF/APNG, short videos and
+images with Upscayl's AI models, keeping each frame's exact timing and transparency. Output
+as GIF, animated WebP, MP4, WebM or AVIF (PNG, JPEG, WebP or AVIF for still images), from a
+settings window or the command line, on Linux and Windows.
 
 ## Download
 

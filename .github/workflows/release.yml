@@ -28,6 +28,16 @@ jobs:
           [ -n "$v" ] || v=${GITHUB_REF_NAME#v}
           echo "version=$v" >>"$GITHUB_OUTPUT"
 
+      # packaging/release-notes.md lists every version; the release gets only its own section
+      # and the Download section. Checked before the build, so a missing section fails early.
+      - name: Release notes
+        run: |
+          v=${{ steps.version.outputs.version }}
+          awk -v h="## What's new in $v" '/^## /{keep = ($0 == h || $0 == "## Download")} keep' \
+            packaging/release-notes.md >"$RUNNER_TEMP/notes.md"
+          grep -qxF "## What's new in $v" "$RUNNER_TEMP/notes.md" \
+            || { echo "::error::packaging/release-notes.md has no '## What's new in $v' section"; exit 1; }
+
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config python3 xz-utils bzip2
 
@@ -46,5 +56,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=${{ steps.version.outputs.version }}
-          gh release create "v$v" --draft --title "upscale-gif $v" --notes-file packaging/release-notes.md \
+          gh release create "v$v" --draft --title "upscale-gif $v" --notes-file "$RUNNER_TEMP/notes.md" \
             dist/upscale-gif-$v-linux-x86_64.tar.gz dist/upscale-gif-$v-windows-x64.zip dist/upscale-gif-$v-sources.tar.gz
