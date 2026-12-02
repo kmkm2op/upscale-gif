@@ -1307,8 +1307,8 @@ read -r -d '' GTK_FORM_PY <<'PY' || true
 # The settings window with GTK 3 (python3 with PyGObject), like the Windows one: it shows
 # only the fields the chosen task uses, and model-list headings can't be chosen. The
 # fields come on stdin, one per line, separated by \x1f: "T text", "B button label",
-# "F key combo|entry label flags selected" (flags: task; upscale, denoise or same, for the
-# fields only that task, or only Convert and Denoise, use), then the field's items "I text"
+# "F key combo|entry label flags selected" (flags: task; upscale, convert, denoise or same, for
+# the fields only those tasks, or only Convert and Denoise, use), then the field's items "I text"
 # or headings "H text"; "N flags text" adds a note. Prints the answers like zenity --forms;
 # exits 1 when cancelled and 3 when GTK can't be used (GTK_FORM_CHECK=1 only checks that).
 import os
@@ -1402,7 +1402,7 @@ def build(spec):
     def sync(*_):
         t = task_name()
         for flags, ws in shown:
-            show = not ({"upscale", "denoise", "same"} & set(flags)) or t in flags or (
+            show = not ({"upscale", "convert", "denoise", "same"} & set(flags)) or t in flags or (
                 "same" in flags and t in ("convert", "denoise"))
             for w in ws:
                 w.set_visible(show)
@@ -1463,7 +1463,9 @@ gtk_form() {
             a=${fields[i]} key=${keys[k]} flags="" sel=0
             case $key in
                 task) flags=task ;;
-                model | size | custom | downsampler | gpu) flags=upscale ;;
+                model | size | gpu) flags=upscale ;;
+                csize) flags=convert ;;
+                custom | downsampler) flags=upscale,convert ;;
                 denoise | denoiser) flags=denoise ;;
                 temp) flags=$temp_flags ;;
             esac
@@ -1492,7 +1494,7 @@ gtk_form() {
 }
 
 # --- Settings window (only for what wasn't given on the command line) ----------------
-# (Convert and Denoise keep the original size, so they don't need one)
+# (Convert and Denoise keep the original size by default, so they need no size to be asked)
 same_size() { [[ $model == "$CONVERT" || $model == "$DENOISE" ]]; }
 if [[ -z $model || -z $format ]] || { [[ -z $width && -z $height ]] && ! same_size; }; then
     gui || die "missing -m/-f/-w options (and no desktop session for the settings window)"
@@ -1502,7 +1504,7 @@ if [[ -z $model || -z $format ]] || { [[ -z $width && -z $height ]] && ! same_si
     for t in "$last_task" upscale convert denoise; do
         case $t in
             upscale) item="Upscale — make it bigger with the model below" ;;
-            convert) item="Convert — change the format only: same size, no AI" ;;
+            convert) item="Convert — change the format, optionally smaller: no AI" ;;
             denoise) item="Denoise — reduce grain and noise: same size, no AI" ;;
             *) continue ;;
         esac
@@ -1568,6 +1570,21 @@ if [[ -z $model || -z $format ]] || { [[ -z $width && -z $height ]] && ! same_si
     # (for 1x models, which clean up without enlarging)
     size_items+=("$(even "$src_w") × $(even "$src_h")  (1×, original size)")
 
+    # Convert: the original size, or smaller ones (largest first; one per width)
+    convert_size_items=("$src_w × $src_h  (original size)")
+    while read -r w h label; do
+        convert_size_items+=("$w × $h  ($label)")
+    done < <({
+        for p in 75 50 33 25; do
+            w=$(even $((src_w * p / 100))); (( p != 33 )) || w=$(even $((src_w / 3)))
+            echo "$w $(even $((w * src_h / src_w))) $p%"
+        done
+        for target in 1080 720 480 360; do
+            (( target < src_h )) || continue
+            w=$(even $((src_w * target / src_h))); echo "$w $(even $((w * src_h / src_w))) fits ${target}p"
+        done
+    } | awk -v sw="$src_w" '$1 >= 16 && $2 >= 16 && $1 < sw' | sort -s -k1,1nr | awk '!seen[$1]++')
+
     format_items=()
     for f in "$default_format" "${formats[@]}"; do
         encoder "${ENCODER[$f]}" || continue
@@ -1604,6 +1621,7 @@ if [[ -z $model || -z $format ]] || { [[ -z $width && -z $height ]] && ! same_si
 Height follows the original aspect ratio, and both are rounded to even numbers.
 Up to <b>$((src_w * 4))</b> px (4× the original) stays sharp with 4× models; beyond a model's scale it's stretched.
 <i>$NEAREST</i> and <i>$RESTORE</i> use whole multiples (2×, 3×…) of the original, rounding down, with no upper limit.
+When converting, it resizes without AI with the downsampler: sharp when smaller, blurry when larger.
 Leave empty to use <i>Output size</i>.</small>"
 
     join() { local IFS='|'; echo "$*"; }
@@ -1614,10 +1632,21 @@ Leave empty to use <i>Output size</i>.</small>"
     if [[ -z $model ]]; then
         field task --add-combo="Task" --combo-values="$(join "${task_items[@]}")"
         field model --add-combo="Model" --combo-values="$(join "${model_items[@]}")"
-        task_help="<small><b>Convert</b> and <b>Denoise</b> keep the original size and don't use Model, Output size, Custom width, Downsampler or GPU; <b>Denoiser</b> and <b>Denoise strength</b> are only for Denoise.</small>"
+        task_help="<small><b>Model</b>, <b>Output size</b> and <b>GPU</b> are only for Upscale, and <b>Output size (Convert)</b> only for Convert; <b>Custom width</b> and <b>Downsampler</b> are for both. Denoise keeps the original size; <b>Denoiser</b> and <b>Denoise strength</b> are only for Denoise.</small>"
     fi
-    if [[ -z $width && -z $height ]] && ! same_size; then
-        field size --add-combo="Output size" --combo-values="$(join "${size_items[@]}")"
+    # Upscale picks a size from the list for upscaling, and Convert keeps the original size or
+    # shrinks it (with the downsampler); Denoise keeps the original size
+    ask_up=0 ask_convert=0
+    if [[ -z $width && -z $height ]]; then
+        same_size || ask_up=1
+        [[ -n $model && $model != "$CONVERT" ]] || ask_convert=1
+    fi
+    (( ! ask_up )) || field size --add-combo="Output size" --combo-values="$(join "${size_items[@]}")"
+    if (( ask_convert )); then
+        label="Output size"; (( ! ask_up )) || label+=" (Convert)"
+        field csize --add-combo="$label" --combo-values="$(join "${convert_size_items[@]}")"
+    fi
+    if (( ask_up || ask_convert )); then
         field custom --add-entry="Custom width in pixels (optional)"
     else
         custom_help=""
@@ -1631,13 +1660,13 @@ Leave empty to use <i>Output size</i>.</small>"
         quality_label="Quality (higher is better but larger)"; (( still )) && quality_label+=", not used for PNG"
         field quality --add-combo="$quality_label" --combo-values="$(join "${quality_items[@]}")"
     fi
-    if [[ -z $downsampler ]] && ! no_ai "$model"; then
+    if [[ -z $downsampler ]] && { ! no_ai "$model" || [[ $model == "$CONVERT" ]]; }; then
         downsampler_items=()
         for d in "$last_downsampler" "${DOWNSAMPLERS[@]}"; do
             [[ -n ${DOWNSAMPLER_DESC[$d]:-} && " ${downsampler_items[*]} " != *" $d — "* ]] || continue
             downsampler_items+=("$d — ${DOWNSAMPLER_DESC[$d]}")
         done
-        field downsampler --add-combo="Downsampler (for AI models)" \
+        field downsampler --add-combo="Downsampler" \
             --combo-values="$(join "${downsampler_items[@]}")"
     fi
     if [[ -z $denoiser ]] && { [[ -z $model ]] || [[ $model == "$DENOISE" ]]; }; then
@@ -1677,7 +1706,7 @@ Leave empty to use <i>Output size</i>.</small>"
         # The GTK window shows only the fields the chosen task uses, and the custom-width help
         # under its field, so the task help isn't needed
         form_text="<b>$(basename "$input")</b>\n$about\n$space_note$warn"
-        rc=0; form=$(gtk_form "$form_text" "$button" upscale "$custom_help") || rc=$?
+        rc=0; form=$(gtk_form "$form_text" "$button" upscale,convert "$custom_help") || rc=$?
     fi
     form_text="<b>$(basename "$input")</b>\n$about\n$space_note$warn${task_help:+\n\n$task_help}${custom_help:+\n\n$custom_help}"
     if (( rc == 3 )); then
@@ -1688,7 +1717,7 @@ Leave empty to use <i>Output size</i>.</small>"
     IFS=$'\x1f' read -r -a answers <<<"$form"
     declare -A answer=()
     for i in "${!keys[@]}"; do answer[${keys[$i]}]=${answers[$i]:-}; done
-    f_model=${answer[model]:-} f_size=${answer[size]:-} f_custom=${answer[custom]:-} f_format=${answer[format]:-} f_gpu=${answer[gpu]:-}
+    f_model=${answer[model]:-} f_size=${answer[size]:-} f_csize=${answer[csize]:-} f_custom=${answer[custom]:-} f_format=${answer[format]:-} f_gpu=${answer[gpu]:-}
     if [[ -n ${answer[temp]+set} ]]; then
         t=${answer[temp]:-${temp_items[0]}}; [[ $t == RAM* ]] && temp=ram || temp=disk
         last_temp=$temp
@@ -1721,7 +1750,14 @@ Leave empty to use <i>Output size</i>.</small>"
         [[ -n $f_gpu ]] || f_gpu=${gpu_items[0]}
         gpu=${f_gpu%% —*}
     fi
-    if [[ -z $width && -z $height ]] && ! same_size; then
+    if [[ -z $width && -z $height && $model == "$CONVERT" ]] && (( ask_convert )); then
+        # (the original size leaves the width unset, which keeps it exactly)
+        if [[ -n ${f_custom// /} ]]; then
+            width=${f_custom// /}
+        elif [[ -n $f_csize && $f_csize != "${convert_size_items[0]}" ]]; then
+            width=${f_csize%% ×*}
+        fi
+    elif [[ -z $width && -z $height ]] && ! same_size; then
         if [[ -n ${f_custom// /} ]]; then
             width=${f_custom// /}
         else
@@ -1882,7 +1918,7 @@ out_dir=$(dirname -- "$output")
 
 if (( still )); then last_image_format=$format; else last_format=$format; fi
 [[ $format == png ]] || last_quality=$quality
-(( nearest || convert )) || last_downsampler=$downsampler
+(( nearest )) || { (( convert )) && [[ -z $width && -z $height ]]; } || last_downsampler=$downsampler
 [[ -z $denoise ]] || last_denoise=$denoise last_denoiser=$denoiser
 (( convert )) || last_model=$model
 { mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_denoiser=%q\nlast_denoise=%q\nlast_temp=%q\nlast_dir=%q\n' \
@@ -1897,7 +1933,8 @@ if (( nearest )); then
 elif [[ -n $denoise ]]; then
     echo "Output: ${out_w}×${out_h} $format$q_note, $denoise $denoiser denoising without upscaling"
 elif (( convert )); then
-    echo "Output: ${out_w}×${out_h} $format$q_note, converted without upscaling"
+    how=""; [[ -z $width && -z $height ]] || how=", $downsampler scaling"
+    echo "Output: ${out_w}×${out_h} $format$q_note, converted without upscaling$how"
 else
     echo "Output: ${out_w}×${out_h} $format$q_note, model $model (${scale}×), $downsampler downsampling, GPU $gpu"
 fi

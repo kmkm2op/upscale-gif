@@ -260,7 +260,8 @@ function Select-InputFile([string]$Dir) {
 # Fields: @{ Label = '...'; Items = @(...) } for a list (returns the chosen index), or
 # @{ Label = '...' } for a text box (returns its text); an optional Tip adds a tooltip.
 # @{ Note = '...' } adds text across the window (no answer). Tasks = @(...) marks the task
-# list; UpscaleOnly or DenoiseOnly fields are shown only for that task.
+# list; UpscaleOnly or DenoiseOnly fields are shown only for that task, and Shown = @(...)
+# fields only for those tasks.
 # Returns $null when cancelled.
 function Show-Settings([string]$Info, [object[]]$Fields) {
     Use-Forms
@@ -279,7 +280,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $row = 1
     $controls = New-Object Collections.Generic.List[object]
     $taskBox = $null; $taskNames = @(); $upscaleOnly = New-Object Collections.Generic.List[object]
-    $denoiseOnly = New-Object Collections.Generic.List[object]
+    $denoiseOnly = New-Object Collections.Generic.List[object]; $taskOnly = New-Object Collections.Generic.List[object]
     foreach ($f in $Fields) {
         if ($f.ContainsKey('Note')) {
             # A note across both columns (not an answer)
@@ -288,6 +289,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
             $n.Margin = New-Object Windows.Forms.Padding(3, 0, 3, 6)
             $table.Controls.Add($n, 0, $row); $table.SetColumnSpan($n, 2)
             if ($f.UpscaleOnly) { $upscaleOnly.Add($n) }
+            if ($f.ContainsKey('Shown')) { $taskOnly.Add(@{ C = @($n); T = @($f.Shown) }) }
             $row++; continue
         }
         $l = New-Object Windows.Forms.Label
@@ -320,6 +322,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
         if ($f.ContainsKey('Tasks')) { $taskBox = $c; $taskNames = @($f.Tasks) }
         if ($f.UpscaleOnly) { $upscaleOnly.Add($l); $upscaleOnly.Add($c) }
         if ($f.DenoiseOnly) { $denoiseOnly.Add($l); $denoiseOnly.Add($c) }
+        if ($f.ContainsKey('Shown')) { $taskOnly.Add(@{ C = @($l, $c); T = @($f.Shown) }) }
         $table.Controls.Add($l, 0, $row); $table.Controls.Add($c, 1, $row)
         $controls.Add($c); $row++
     }
@@ -339,6 +342,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
             $table.SuspendLayout()
             foreach ($u in $upscaleOnly) { $u.Visible = $t -eq 'upscale' }
             foreach ($u in $denoiseOnly) { $u.Visible = $t -eq 'denoise' }
+            foreach ($u in $taskOnly) { foreach ($c in $u.C) { $c.Visible = $u.T -contains $t } }
             $table.ResumeLayout()
             $ok.Text = @{ upscale = 'Upscale'; convert = 'Convert'; denoise = 'Denoise' }[$t]
         }.GetNewClosure()
@@ -2094,7 +2098,7 @@ function Invoke-Main {
         foreach ($t in @($last.task, 'upscale', 'convert', 'denoise')) {
             if ($taskValues -contains $t) { continue }
             if ($t -eq 'upscale') { $taskItems += 'Upscale - make it bigger with the model below' }
-            elseif ($t -eq 'convert') { $taskItems += 'Convert - change the format only: same size, no AI' }
+            elseif ($t -eq 'convert') { $taskItems += 'Convert - change the format, optionally smaller: no AI' }
             elseif ($t -eq 'denoise') { $taskItems += 'Denoise - reduce grain and noise: same size, no AI' }
             else { continue }
             $taskValues += $t
@@ -2149,6 +2153,24 @@ function Invoke-Main {
         # (for 1x models, which clean up without enlarging)
         $sizeValues += (Even $srcW); $sizeItems += "$(Even $srcW) $x $(Even $srcH)  (1$x, original size)"
 
+        # Convert: the original size ('' keeps it exactly), or smaller ones (largest first; one
+        # per width)
+        $convertSizeValues = @(''); $convertSizeItems = @("$srcW $x $srcH  (original size)")
+        $smaller = @()
+        foreach ($p in 75, 50, 33, 25) {
+            $w = if ($p -eq 33) { Even ([math]::Floor($srcW / 3)) } else { Even ([math]::Floor($srcW * $p / 100)) }
+            $smaller += [pscustomobject]@{ W = $w; H = (Even ([math]::Floor($w * $srcH / $srcW))); L = "$p%"; I = $smaller.Count }
+        }
+        foreach ($target in 1080, 720, 480, 360) {
+            if ($target -ge $srcH) { continue }
+            $w = Even ([math]::Floor($srcW * $target / $srcH))
+            $smaller += [pscustomobject]@{ W = $w; H = (Even ([math]::Floor($w * $srcH / $srcW))); L = "fits ${target}p"; I = $smaller.Count }
+        }
+        foreach ($o in ($smaller | Where-Object { $_.W -ge 16 -and $_.H -ge 16 -and $_.W -lt $srcW } | Sort-Object -Property @{ Expression = 'W'; Descending = $true }, @{ Expression = 'I'; Descending = $false })) {
+            if ($convertSizeValues -contains $o.W) { continue }
+            $convertSizeValues += $o.W; $convertSizeItems += "$($o.W) $x $($o.H)  ($($o.L))"
+        }
+
         $formatValues = @(); $formatItems = @()
         foreach ($f in @($defaultFormat) + @($formats)) {
             if (-not $Encoder.Contains($f) -or -not $script:Encoders.Contains($Encoder[$f]) -or $formatValues -contains $f) { continue }
@@ -2182,10 +2204,14 @@ function Invoke-Main {
         $customHelp = "Custom width: type a width in pixels, e.g. $(Even ($srcW * 3)), to use instead of Output size. " +
             'Height follows the original aspect ratio, and both are rounded to even numbers. ' +
             "Up to $($srcW * 4) px (4$x the original) stays sharp with 4$x models; beyond a model's scale it's stretched. " +
-            "$Nearest and $Restore use whole multiples (2$x, 3$x...) of the original, rounding down, with no upper limit. Leave empty to use Output size."
+            "$Nearest and $Restore use whole multiples (2$x, 3$x...) of the original, rounding down, with no upper limit. " +
+            'When converting, it resizes without AI with the downsampler: sharp when smaller, blurry when larger. Leave empty to use Output size.'
         # Only ask for what the command line didn't settle
         $fields = @(); $keys = @()
         $askSize = -not $width -and -not $height -and -not (Test-SameSize $model)
+        # Convert keeps the original size or shrinks it (with the downsampler)
+        $askConvertSize = -not $width -and -not $height -and (-not $model -or $model -eq $Convert)
+        $sizeTasks = @(); if ($askSize) { $sizeTasks += 'upscale' }; if ($askConvertSize) { $sizeTasks += 'convert' }
         # Convert and Denoise hide what only upscaling uses
         if (-not $model) {
             $fields += @{ Label = 'Task'; Items = $taskItems; Tasks = $taskValues }; $keys += 'task'
@@ -2193,10 +2219,14 @@ function Invoke-Main {
             $modelSel = [array]::LastIndexOf($modelValues, $last.model); if ($modelSel -lt 1) { $modelSel = 1 }
             $fields += @{ Label = 'Model'; Items = $modelItems; UpscaleOnly = $true; Headers = $modelHeads; Selected = $modelSel }; $keys += 'model'
         }
-        if ($askSize) {
-            $fields += @{ Label = 'Output size'; Items = $sizeItems; UpscaleOnly = $true }; $keys += 'size'
-            $fields += @{ Label = 'Custom width in pixels (optional)'; Tip = $customHelp; UpscaleOnly = $true }; $keys += 'custom'
-            $fields += @{ Note = $customHelp; UpscaleOnly = $true }
+        if ($askSize) { $fields += @{ Label = 'Output size'; Items = $sizeItems; UpscaleOnly = $true }; $keys += 'size' }
+        if ($askConvertSize) {
+            $label = if ($askSize) { 'Output size (Convert)' } else { 'Output size' }
+            $fields += @{ Label = $label; Items = $convertSizeItems; Shown = @('convert') }; $keys += 'csize'
+        }
+        if ($sizeTasks) {
+            $fields += @{ Label = 'Custom width in pixels (optional)'; Tip = $customHelp; Shown = $sizeTasks }; $keys += 'custom'
+            $fields += @{ Note = $customHelp; Shown = $sizeTasks }
         }
         if (-not $format) { $fields += @{ Label = 'Format'; Items = $formatItems }; $keys += 'format' }
         $qualityValues = @()
@@ -2206,11 +2236,11 @@ function Invoke-Main {
             $fields += @{ Label = $label; Items = @($qualityValues | ForEach-Object { "$_%" }) }; $keys += 'quality'
         }
         $downsamplerValues = @()
-        if (-not $downsampler -and -not (Test-NoAi $model)) {
+        if (-not $downsampler -and (-not (Test-NoAi $model) -or $model -eq $Convert)) {
             foreach ($d in @($last.downsampler) + @($Downsamplers)) {
                 if ($DownsamplerDesc.Contains($d) -and $downsamplerValues -notcontains $d) { $downsamplerValues += $d }
             }
-            $fields += @{ Label = 'Downsampler (for AI models)'; UpscaleOnly = $true
+            $fields += @{ Label = 'Downsampler'; Shown = @('upscale', 'convert')
                 Items = @($downsamplerValues | ForEach-Object { "$_ - $($DownsamplerDesc[$_])" }) }; $keys += 'downsampler'
         }
         $denoiserValues = @()
@@ -2248,8 +2278,10 @@ function Invoke-Main {
         if ($downsamplerValues) { $downsampler = $downsamplerValues[$answer.downsampler] }
         if ($denoiserValues) { $denoiser = $denoiserValues[$answer.denoiser] }
         if ($denoiseValues) { $denoise = $denoiseValues[$answer.denoise] }
-        # (Convert and Denoise keep the original size: the size fields are greyed out then)
-        if ($askSize -and -not (Test-SameSize $model)) {
+        if ($askConvertSize -and $model -eq $Convert) {
+            $custom = [string]$answer.custom -replace '\s', ''
+            if ($custom) { $width = $custom } else { $width = [string]$convertSizeValues[$answer.csize] }
+        } elseif ($askSize -and -not (Test-SameSize $model)) {
             $custom = [string]$answer.custom -replace '\s', ''
             if ($custom) { $width = $custom } else { $width = [string]$sizeValues[$answer.size] }
         }
@@ -2427,7 +2459,7 @@ function Invoke-Main {
         if (-not (Test-Path -LiteralPath $confDir)) { [void](New-Item -ItemType Directory -Path $confDir) }
         if ($still) { $last.imageFormat = $format } else { $last.format = $format }
         if ($format -ne 'png') { $last.quality = $quality }
-        if (-not $nearestMode -and -not $convertMode) { $last.downsampler = $downsampler }
+        if (-not $nearestMode -and (-not $convertMode -or $width -or $height)) { $last.downsampler = $downsampler }
         if ($denoise) { $last.denoise = $denoise; $last.denoiser = $denoiser }
         if (-not $convertMode) { $last.model = $model }
         @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; denoiser = $last.denoiser; denoise = $last.denoise; dir = (Split-Path $inputFile) } |
@@ -2443,7 +2475,8 @@ function Invoke-Main {
     } elseif ($denoise) {
         Write-Host "Output: ${outW}x${outH} $format$qNote, $denoise $denoiser denoising without upscaling"
     } elseif ($convertMode) {
-        Write-Host "Output: ${outW}x${outH} $format$qNote, converted without upscaling"
+        $how = if ($width -or $height) { ", $downsampler scaling" } else { '' }
+        Write-Host "Output: ${outW}x${outH} $format$qNote, converted without upscaling$how"
     } else {
         Write-Host "Output: ${outW}x${outH} $format$qNote, model $model (${scale}x), $downsampler downsampling, GPU $gpu"
     }

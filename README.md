@@ -163,16 +163,17 @@ Anything you don't give on the command line is asked for:
 - No input file: a file picker opens.
 - No model, size or format: a settings window opens. It shows the source size, frame count,
   duration, fps and the temporary space needed. Its first choice, **Task**, is *Upscale*,
-  *Convert* (change the format only, at the same size and without AI) or *Denoise* (reduce
+  *Convert* (change the format without AI, at the same size or smaller) or *Denoise* (reduce
   grain and noise, at the same size and without AI). Only the choices the task uses are shown:
-  model, size and downsampler for Upscale, **Denoise strength** for Denoise. (On Linux this
+  model, size and downsampler for Upscale, a size and the downsampler for Convert, and
+  **Denoiser** and **Denoise strength** for Denoise. (On Linux this
   needs PyGObject; the zenity form instead shows all of them and says which are used.) The model list is grouped by use: General, Photos, Compressed or
   noisy pictures, Anime, cartoons and digital art, Pixel art, and Other models (your custom
   ones); choosing a group's heading picks its first model. The size list offers 2×/3×/4×,
   720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, and with more than one
   GPU, which GPU to use.
 
-The last task, model, format, quality, downsampler, denoise strength and folder you used are saved in
+The last task, model, format, quality, downsampler, denoiser, denoise strength and folder you used are saved in
 `~/.config/upscale-gif.conf`.
 
 While it runs, a progress bar shows the current step and the time left: in the terminal, or
@@ -189,6 +190,7 @@ upscale-gif -m high-fidelity-4x -H 2160 -f mp4 -o out.mp4 clip.mp4
 upscale-gif -m nearest -w 1024 -f webp sprite.gif
 upscale-gif -m pixel-art-restore -w 1400 -f gif enlarged-sprite.gif
 upscale-gif -m none -f webm anime.gif               # convert only, same size
+upscale-gif -m none -w 640 -d area -f gif clip.mp4  # convert and shrink
 ```
 
 Sizes follow the picture as it's displayed: rotated phone videos come out upright, and
@@ -327,8 +329,10 @@ whose pixels don't line up on one grid; they are scaled as they are.
 
 The **Convert** task in the settings window (`-m none` on the command line) changes the
 format without upscaling: GIF to WebM or MP4, a video to GIF, and so on. It keeps the
-original size (with `-w` or `-H` it resizes with the downsampler instead), each frame's
-timing, transparency where the format has it, and audio for MP4 and WebM. It uses no AI or
+original size, or makes it smaller: the settings window offers 75%, 50%, 33% and 25% and
+sizes that fit 1080p, 720p, 480p and 360p, or a custom width (`-w` or `-H` on the command
+line), resized with the downsampler (`area` is softest and best for big reductions). It
+keeps each frame's timing, transparency where the format has it, and audio for MP4 and WebM. It uses no AI or
 GPU. MP4 and WebM need even sizes: an odd one gets a 1-pixel transparent (MP4: black) edge.
 
 ### Denoising only: `denoise`
