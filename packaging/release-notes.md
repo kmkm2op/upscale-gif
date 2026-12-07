@@ -1,6 +1,18 @@
 <!-- Every version's notes, newest first, then the Download section. The release workflow
      publishes only the tagged version's "What's new" section and the Download section. -->
 
+## What's new in 0.4.1
+
+- **Convert can shrink:** the *Convert* task now offers its own output size list: the
+  original size, 75%, 50%, 33% and 25%, and sizes that fit 1080p, 720p, 480p and 360p, or a
+  custom width, resized with the downsampler of your choice (*area* is softest and best for
+  big reductions). On the command line: `-m none -w 640 -d area`.
+- **Steady still areas** (optional, for animated WebP below quality 100): each WebP frame is
+  compressed on its own, so in large smooth gradients the compression artifacts can shimmer
+  from frame to frame. With this on, still areas are kept identical between frames, so
+  their artifacts stay put: about 40% less flicker on a soft-shaded anime clip, for 3–5%
+  larger files and a slower encode. Off by default. On the command line: `-s on`.
+
 ## What's new in 0.4.0
 
 - **Denoise task:** next to *Upscale* and *Convert*, *Denoise* reduces grain and noise
