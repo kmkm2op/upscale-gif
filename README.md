@@ -78,6 +78,14 @@ reuse 8×8 blocks of the previous frame wherever the colours differ only slightl
 smooth gradients those stale blocks show as blockiness at any quality; whole frames cost
 about a quarter more space. Lossless WebP stores only what changed, exactly.
 
+Because each frame is compressed on its own, still areas that AI upscaling redraws slightly
+differently every frame get slightly different artifacts too, which can show as a shimmer in
+large smooth gradients (most footage hides it). **Steady still areas** (`-s on`, off by
+default) keeps pixels within 2 levels of the previous frame's colour, so still areas reach
+the encoder identical and their artifacts stay put. On a soft-shaded anime clip it removed
+about 40% of the flicker, for 3–5% more space and a slower encode (11.5 s of 1440p took 7
+minutes instead of 4); on game footage it did no harm.
+
 Temporary frames go to `~/.cache/upscale-gif.XXXXXX` (or `$XDG_CACHE_HOME`), not `/tmp`,
 because they can take several GB. That folder is deleted when the script exits.
 
@@ -155,6 +163,7 @@ upscale-gif -h     # help
 | `-d downsampler` | `lanczos` (default), `spline`, `bicubic` or `area`; see [Downsamplers](#downsamplers) |
 | `-n denoiser:strength` | For `-m denoise`: the denoiser, `nlmeans` (default) or `hqdn3d`, and/or the strength, `light`, `medium` (default) or `strong`, like `-n hqdn3d:strong` or `-n light`; on its own it chooses `-m denoise`. See [Denoising only](#denoising-only-denoise) |
 | `-g gpu`    | GPU ID as listed by `-c`, a list such as `0,1`, or `auto` |
+| `-s on\|off` | Steady still areas in lossy animated WebP (below quality 100): `off` (default) or `on`. See [How it works](#how-it-works) |
 | `-t where`  | Temporary frames: `disk` (default) or `ram`; see [Temporary files](#temporary-files). Linux only |
 | `-o output` | Output file. Default: `<input>_<W>x<H>.<format>` next to the input |
 
@@ -170,10 +179,11 @@ Anything you don't give on the command line is asked for:
   needs PyGObject; the zenity form instead shows all of them and says which are used.) The model list is grouped by use: General, Photos, Compressed or
   noisy pictures, Anime, cartoons and digital art, Pixel art, and Other models (your custom
   ones); choosing a group's heading picks its first model. The size list offers 2×/3×/4×,
-  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, and with more than one
-  GPU, which GPU to use.
+  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, for WebP below 100%
+  whether to steady still areas, and with more than one GPU, which GPU to use.
 
-The last task, model, format, quality, downsampler, denoiser, denoise strength and folder you used are saved in
+The last task, model, format, quality, downsampler, denoiser, denoise strength, steady
+setting and folder you used are saved in
 `~/.config/upscale-gif.conf`.
 
 While it runs, a progress bar shows the current step and the time left: in the terminal, or

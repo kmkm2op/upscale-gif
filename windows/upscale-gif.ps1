@@ -11,6 +11,8 @@ The "denoise" model reduces grain and noise at the same size, without AI. -n cho
 denoiser, nlmeans (the default: sharpest, no trails on motion) or hqdn3d (much faster, but
 leaves trails on fast motion), and/or the strength, light, medium (the default) or strong:
 -n hqdn3d:strong, -n light. -n alone also chooses it.
+-s on steadies still areas in lossy animated WebP (below quality 100): less shimmer in smooth
+gradients, but slower.
 For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of the size: the "nearest"
 model is plain nearest-neighbour scaling, and "pixel-art-restore" first brings pixel art that
 was already enlarged (or blurred) back to its own pixels. The "none" model converts only: no
@@ -36,6 +38,7 @@ param(
     [Alias('q')] [string]$Quality,
     [Alias('d')] [string]$Downsampler,
     [Alias('n')] [string]$Denoise,
+    [Alias('s')] [string]$Steady,
     [Alias('c')] [switch]$Check,
     [Alias('h')] [switch]$Help,
     # Report errors and completion in message boxes (used by the shortcuts)
@@ -49,7 +52,7 @@ $OnWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $Title = 'Upscale GIF'
 $Usage = @'
 Usage: upscale-gif.ps1 [-m model] [-w width | -Height height] [-f format] [-q quality%]
-                      [-d downsampler] [-n denoiser:strength] [-g gpu] [-o output] [file]
+                      [-d downsampler] [-n denoiser:strength] [-s on|off] [-g gpu] [-o output] [file]
        upscale-gif.ps1 -c    (show detected tools, models and GPUs)
 Anything not given on the command line is asked for in a settings window. Formats: gif, webp,
 mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
@@ -58,7 +61,8 @@ Frames are upscaled by the model, then downsampled to the chosen size with -d: l
 for mp4/webm output. -m nearest is nearest-neighbour scaling for pixel art: no AI and no
 GPU, whole multiples (2x, 3x...) of the size. -m none converts only. -m denoise reduces
 grain and noise at the same size: -n nlmeans (default) or hqdn3d (faster), and/or light,
-medium (default) or strong, like -n hqdn3d:strong; -n alone chooses it.
+medium (default) or strong, like -n hqdn3d:strong; -n alone chooses it. -s on steadies
+still areas in lossy animated WebP: less shimmer in smooth gradients, but slower.
 '@
 
 $Desc = @{
@@ -261,7 +265,8 @@ function Select-InputFile([string]$Dir) {
 # @{ Label = '...' } for a text box (returns its text); an optional Tip adds a tooltip.
 # @{ Note = '...' } adds text across the window (no answer). Tasks = @(...) marks the task
 # list; UpscaleOnly or DenoiseOnly fields are shown only for that task, and Shown = @(...)
-# fields only for those tasks.
+# fields only for those tasks. WebpOnly fields are shown only while the FormatBox list is on
+# webp and the QualityBox list below 100%.
 # Returns $null when cancelled.
 function Show-Settings([string]$Info, [object[]]$Fields) {
     Use-Forms
@@ -281,6 +286,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $controls = New-Object Collections.Generic.List[object]
     $taskBox = $null; $taskNames = @(); $upscaleOnly = New-Object Collections.Generic.List[object]
     $denoiseOnly = New-Object Collections.Generic.List[object]; $taskOnly = New-Object Collections.Generic.List[object]
+    $webpOnly = New-Object Collections.Generic.List[object]; $formatBox = $null; $qualityBox = $null
     foreach ($f in $Fields) {
         if ($f.ContainsKey('Note')) {
             # A note across both columns (not an answer)
@@ -323,6 +329,9 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
         if ($f.UpscaleOnly) { $upscaleOnly.Add($l); $upscaleOnly.Add($c) }
         if ($f.DenoiseOnly) { $denoiseOnly.Add($l); $denoiseOnly.Add($c) }
         if ($f.ContainsKey('Shown')) { $taskOnly.Add(@{ C = @($l, $c); T = @($f.Shown) }) }
+        if ($f.WebpOnly) { $webpOnly.Add($l); $webpOnly.Add($c) }
+        if ($f.FormatBox) { $formatBox = $c }
+        if ($f.QualityBox) { $qualityBox = $c }
         $table.Controls.Add($l, 0, $row); $table.Controls.Add($c, 1, $row)
         $controls.Add($c); $row++
     }
@@ -347,6 +356,18 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
             $ok.Text = @{ upscale = 'Upscale'; convert = 'Convert'; denoise = 'Denoise' }[$t]
         }.GetNewClosure()
         $taskBox.Add_SelectedIndexChanged($sync); & $sync
+    }
+    if ($webpOnly.Count) {
+        $syncWebp = {
+            $show = (-not $formatBox -or ([string]$formatBox.SelectedItem).StartsWith('webp')) -and
+                (-not $qualityBox -or -not ([string]$qualityBox.SelectedItem).StartsWith('100'))
+            $table.SuspendLayout()
+            foreach ($u in $webpOnly) { $u.Visible = $show }
+            $table.ResumeLayout()
+        }.GetNewClosure()
+        if ($formatBox) { $formatBox.Add_SelectedIndexChanged($syncWebp) }
+        if ($qualityBox) { $qualityBox.Add_SelectedIndexChanged($syncWebp) }
+        & $syncWebp
     }
     try {
         if ($form.ShowDialog() -ne 'OK') { return $null }
@@ -1910,6 +1931,8 @@ function Invoke-Main {
         }
     }
     if ($gpu -and $gpu -notmatch '^(auto|\d+(,\d+)*)$') { Fail 'GPU must be auto, a number or a list like 0,1 (see -c)' }
+    $steadyMode = if ($Steady) { $Steady.ToLowerInvariant() } else { '' }
+    if ($steadyMode -and $steadyMode -notmatch '^(on|off)$') { Fail '-s must be on or off' }
     # -n is the Denoise task's denoiser and/or strength, so on its own it chooses that task
     # (read first: $denoise below is the same variable as the -Denoise parameter)
     $denoiseOpt = $Denoise; $denoise = ''; $denoiser = ''
@@ -1957,11 +1980,11 @@ function Invoke-Main {
     # Remembered choices from the last run
     $confDir = Join-Path ((Get-AppData)) 'upscale-gif'
     $conf = Join-Path $confDir 'settings.json'
-    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; denoiser = 'nlmeans'; denoise = 'medium'; dir = [Environment]::GetFolderPath('MyPictures') }
+    $last = @{ task = 'upscale'; model = ''; format = 'gif'; imageFormat = ''; quality = '80'; downsampler = 'lanczos'; denoiser = 'nlmeans'; denoise = 'medium'; steady = 'off'; dir = [Environment]::GetFolderPath('MyPictures') }
     if (Test-Path -LiteralPath $conf) {
         try {
             $saved = Get-Content -LiteralPath $conf -Raw | ConvertFrom-Json
-            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'denoiser', 'denoise', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
+            foreach ($k in 'task', 'model', 'format', 'imageFormat', 'quality', 'downsampler', 'denoiser', 'denoise', 'steady', 'dir') { if ($saved.PSObject.Properties[$k] -and $saved.$k) { $last[$k] = [string]$saved.$k } }
         } catch { }
     }
     if (-not $script:ModelDir.Contains($last.model) -or $last.model -eq $Convert -or $last.model -eq $DenoiseTask) {
@@ -2228,12 +2251,20 @@ function Invoke-Main {
             $fields += @{ Label = 'Custom width in pixels (optional)'; Tip = $customHelp; Shown = $sizeTasks }; $keys += 'custom'
             $fields += @{ Note = $customHelp; Shown = $sizeTasks }
         }
-        if (-not $format) { $fields += @{ Label = 'Format'; Items = $formatItems }; $keys += 'format' }
+        if (-not $format) { $fields += @{ Label = 'Format'; Items = $formatItems; FormatBox = $true }; $keys += 'format' }
         $qualityValues = @()
         if (-not $quality -and $format -ne 'png') {
             foreach ($q in @([int]$last.quality) + @($Qualities)) { if ($qualityValues -notcontains $q) { $qualityValues += $q } }
             $label = 'Quality (higher is better but larger)'; if ($still) { $label += ', not used for PNG' }
-            $fields += @{ Label = $label; Items = @($qualityValues | ForEach-Object { "$_%" }) }; $keys += 'quality'
+            $fields += @{ Label = $label; Items = @($qualityValues | ForEach-Object { "$_%" }); QualityBox = $true }; $keys += 'quality'
+        }
+        # Only for animated WebP below quality 100 (hidden for other choices)
+        $steadyValues = @()
+        if (-not $steadyMode -and -not $still -and (-not $format -or $format -eq 'webp') -and $quality -ne '100') {
+            foreach ($t in @($last.steady, 'off', 'on')) { if (@('off', 'on') -contains $t -and $steadyValues -notcontains $t) { $steadyValues += $t } }
+            $steadyDesc = @{ off = 'each frame compressed as it is'; on = 'still areas kept the same: less shimmer in smooth gradients, slower' }
+            $fields += @{ Label = 'Steady still areas (WebP below 100%)'; WebpOnly = $true
+                Items = @($steadyValues | ForEach-Object { "$_ - $($steadyDesc[$_])" }) }; $keys += 'steady'
         }
         $downsamplerValues = @()
         if (-not $downsampler -and (-not (Test-NoAi $model) -or $model -eq $Convert)) {
@@ -2276,6 +2307,7 @@ function Invoke-Main {
         if ($gpuItems) { $gpu = $gpuValues[$answer.gpu] }
         if ($qualityValues) { $quality = [string]$qualityValues[$answer.quality] }
         if ($downsamplerValues) { $downsampler = $downsamplerValues[$answer.downsampler] }
+        if ($steadyValues) { $steadyMode = $steadyValues[$answer.steady] }
         if ($denoiserValues) { $denoiser = $denoiserValues[$answer.denoiser] }
         if ($denoiseValues) { $denoise = $denoiseValues[$answer.denoise] }
         if ($askConvertSize -and $model -eq $Convert) {
@@ -2286,6 +2318,9 @@ function Invoke-Main {
             if ($custom) { $width = $custom } else { $width = [string]$sizeValues[$answer.size] }
         }
     }
+
+    # (remembered only when chosen)
+    if ($steadyMode) { $last.steady = $steadyMode } else { $steadyMode = 'off' }
 
     # --- Validate and work out the final size ---
     if (-not $script:ModelDir.Contains($model)) { Fail "unknown model '$model'. Available: $($script:ModelList -join ' ') $Nearest $Restore $Convert $DenoiseTask" }
@@ -2462,12 +2497,13 @@ function Invoke-Main {
         if (-not $nearestMode -and (-not $convertMode -or $width -or $height)) { $last.downsampler = $downsampler }
         if ($denoise) { $last.denoise = $denoise; $last.denoiser = $denoiser }
         if (-not $convertMode) { $last.model = $model }
-        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; denoiser = $last.denoiser; denoise = $last.denoise; dir = (Split-Path $inputFile) } |
+        @{ task = $last.task; model = $last.model; format = $last.format; imageFormat = $last.imageFormat; quality = $last.quality; downsampler = $last.downsampler; denoiser = $last.denoiser; denoise = $last.denoise; steady = $last.steady; dir = (Split-Path $inputFile) } |
             ConvertTo-Json | Set-Content -LiteralPath $conf -Encoding UTF8
     } catch { }
 
     Write-Host "Input:  $($about -replace " $x ", 'x')"
     $qNote = if ($format -eq 'png') { '' } else { ", quality $q%" }
+    if ($steadyMode -eq 'on' -and $format -eq 'webp' -and $count -ge 2 -and -not $nearestMode -and $q -lt 100) { $qNote += ', steady still areas' }
     if ($nearestMode) {
         if ($format -eq 'webp') { $qNote = ', lossless' }
         $how = if ($restoreMode) { 'pixel art restore' } else { 'nearest neighbour' }
@@ -2720,6 +2756,10 @@ function Invoke-Main {
         # Pixel art is left exact.
         $hold = & $qmap 20 0.2 0 20   # 80 -> 4
         if ($count -lt 2 -or $nearestMode -or $format -ne 'gif') { $hold = 0 }
+        # -s on: lossy WebP compresses every frame on its own, so the slightly different redraws of
+        # still areas give slightly different artifacts each frame, a shimmer in smooth gradients. A
+        # hold of 2 makes still areas the same in every frame, so their artifacts stay put too.
+        if ($steadyMode -eq 'on' -and $format -eq 'webp' -and $count -ge 2 -and -not $nearestMode -and $q -lt 100) { $hold = 2 }
         # Error diffusion also spreads every change into the still pixels around it; below 80 an
         # ordered dither keeps still pixels the same (video often a fifth of the size), at the cost
         # of a fine pattern and a little banding

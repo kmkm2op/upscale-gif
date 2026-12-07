@@ -3,7 +3,7 @@
 # with Upscayl and save it as gif, webp, mp4, webm or avif (images also as png or jpg).
 #
 # Usage: upscale-gif [-m model] [-w width | -H height] [-f format] [-q quality%] [-d downsampler]
-#                    [-n denoiser:strength] [-g gpu] [-t disk|ram] [-o output] [input]
+#                    [-n denoiser:strength] [-s on|off] [-g gpu] [-t disk|ram] [-o output] [input]
 #        upscale-gif -c    (show detected tools, models and GPUs)
 # Anything not given on the command line is asked for in a settings window. Formats: gif, webp,
 # mp4, webm, avif, and for single images png, jpg. -q: 1-100 (default 80; ignored for png).
@@ -16,9 +16,10 @@
 # grain and noise, at the same size and without AI. -n chooses the denoiser, nlmeans (the
 # default: sharpest, no trails on motion) or hqdn3d (much faster, but leaves trails on fast
 # motion), and/or the strength, light, medium (the default) or strong: -n hqdn3d:strong,
-# -n light. -n alone also chooses -m denoise. -t: where the temporary frames go, disk (the
-# default) or ram (only if they fit in half the available memory; the settings window offers
-# it then).
+# -n light. -n alone also chooses -m denoise. -s on steadies still areas in lossy animated
+# WebP (below quality 100): less shimmer in smooth gradients, but slower. -t: where the
+# temporary frames go, disk (the default) or ram (only if they fit in half the available
+# memory; the settings window offers it then).
 # Made for GIFs, short clips and images; long videos are better served by a video upscaler
 # such as Video2X or REAL Video Enhancer.
 #
@@ -45,7 +46,7 @@ CONF=${XDG_CONFIG_HOME:-$HOME/.config}/upscale-gif.conf
 WORKROOT=${XDG_CACHE_HOME:-$HOME/.cache}
 RAMROOT=/dev/shm
 temp=""
-model="" format="" width="" height="" output="" input="" gpu="" quality="" downsampler="" denoise="" denoiser=""
+model="" format="" width="" height="" output="" input="" gpu="" quality="" downsampler="" denoise="" denoiser="" steady=""
 # Release packages carry upscayl-bin, ffmpeg and ffprobe in bin/ and the models in models/
 SELF_DIR=$(dirname "$(realpath "$0")")
 BUNDLE_BIN=$SELF_DIR/bin
@@ -1126,7 +1127,7 @@ ram_hint() {
         || echo " (the temporary space in RAM ran out; try -t disk)"
 }
 
-while getopts "m:w:H:f:q:d:n:g:t:o:ch" opt; do
+while getopts "m:w:H:f:q:d:n:s:g:t:o:ch" opt; do
     case $opt in
         m) model=$OPTARG ;;
         w) width=$OPTARG ;;
@@ -1135,6 +1136,7 @@ while getopts "m:w:H:f:q:d:n:g:t:o:ch" opt; do
         q) quality=${OPTARG%\%} ;;
         d) downsampler=${OPTARG,,} ;;
         n) denoise_opt=${OPTARG,,} ;;
+        s) steady=${OPTARG,,} ;;
         o) output=$OPTARG ;;
         g) gpu=${OPTARG,,} ;;
         t) temp=${OPTARG,,} ;;
@@ -1193,9 +1195,10 @@ for line in "${GPU_LIST[@]}"; do software_gpu "$line" || { gpu_warn=x; break; };
 [[ -z $quality ]] || { [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )); } || die "quality must be 1 to 100"
 [[ -z $downsampler || " ${DOWNSAMPLERS[*]} " == *" $downsampler "* ]] || die "downsampler must be one of: ${DOWNSAMPLERS[*]}"
 [[ -z $temp || $temp =~ ^(ram|disk)$ ]] || die "-t must be disk or ram"
+[[ -z $steady || $steady =~ ^(on|off)$ ]] || die "-s must be on or off"
 
 # Remembered choices from the last run
-last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_denoiser=nlmeans last_denoise=medium last_temp=disk last_dir=$HOME
+last_task=upscale last_model="" last_format=gif last_image_format="" last_quality=80 last_downsampler=lanczos last_denoiser=nlmeans last_denoise=medium last_steady=off last_temp=disk last_dir=$HOME
 [[ -f $CONF ]] && source "$CONF"
 if [[ -z $last_model || -z ${MODEL_DIR[$last_model]:-} || $last_model == "$CONVERT" || $last_model == "$DENOISE" ]]; then
     last_model=${MODEL_LIST[0]:-}
@@ -1308,7 +1311,7 @@ read -r -d '' GTK_FORM_PY <<'PY' || true
 # only the fields the chosen task uses, and model-list headings can't be chosen. The
 # fields come on stdin, one per line, separated by \x1f: "T text", "B button label",
 # "F key combo|entry label flags selected" (flags: task; upscale, convert, denoise or same, for
-# the fields only those tasks, or only Convert and Denoise, use), then the field's items "I text"
+# the fields only those tasks, or only Convert and Denoise, use; webp, for WebP below 100%), then the field's items "I text"
 # or headings "H text"; "N flags text" adds a note. Prints the answers like zenity --forms;
 # exits 1 when cancelled and 3 when GTK can't be used (GTK_FORM_CHECK=1 only checks that).
 import os
@@ -1395,23 +1398,38 @@ def build(spec):
         if "task" in f["flags"]:
             task = w
 
-    def task_name():
-        return task.get_model()[task.get_active()][0].split()[0].lower()
+    def value(w):
+        return w.get_model()[w.get_active()][0] if w.get_active() >= 0 else ""
 
-    # Only the fields the chosen task uses are shown (the window shrinks to fit)
+    def task_name():
+        return value(task).split()[0].lower()
+
+    keyed = {f.get("key"): w for f, w in widgets}
+    fmt, quality = keyed.get("format"), keyed.get("quality")
+
+    # Fields marked webp are only for WebP below quality 100
+    def webp_lossy():
+        return (fmt is None or value(fmt).lower().startswith("webp")) and (
+            quality is None or not value(quality).startswith("100"))
+
+    # Only the fields the chosen task (and format) uses are shown (the window shrinks to fit)
     def sync(*_):
-        t = task_name()
+        t = task_name() if task is not None else None
         for flags, ws in shown:
-            show = not ({"upscale", "convert", "denoise", "same"} & set(flags)) or t in flags or (
+            show = t is None or not ({"upscale", "convert", "denoise", "same"} & set(flags)) or t in flags or (
                 "same" in flags and t in ("convert", "denoise"))
+            if "webp" in flags:
+                show = show and webp_lossy()
             for w in ws:
                 w.set_visible(show)
-        ok.set_label(BUTTONS.get(t, spec["button"]))
+        if t is not None:
+            ok.set_label(BUTTONS.get(t, spec["button"]))
 
     d.show_all()
-    if task is not None:
-        task.connect("changed", sync)
-        sync()
+    for w in (task, fmt, quality):
+        if w is not None:
+            w.connect("changed", sync)
+    sync()
 
     def answers():
         out = []
@@ -1467,6 +1485,7 @@ gtk_form() {
                 csize) flags=convert ;;
                 custom | downsampler) flags=upscale,convert ;;
                 denoise | denoiser) flags=denoise ;;
+                steady) flags=webp ;;
                 temp) flags=$temp_flags ;;
             esac
             if [[ $a == --add-combo=* ]]; then
@@ -1660,6 +1679,19 @@ Leave empty to use <i>Output size</i>.</small>"
         quality_label="Quality (higher is better but larger)"; (( still )) && quality_label+=", not used for PNG"
         field quality --add-combo="$quality_label" --combo-values="$(join "${quality_items[@]}")"
     fi
+    # Only for animated WebP below quality 100 (the GTK window hides it for other choices)
+    if [[ -z $steady ]] && (( ! still )) && [[ -z $format || $format == webp ]] && [[ ${quality:-0} != 100 ]]; then
+        steady_items=()
+        for t in "$last_steady" off on; do
+            case $t in
+                off) item="off — each frame compressed as it is" ;;
+                on) item="on — still areas kept the same: less shimmer in smooth gradients, slower" ;;
+                *) continue ;;
+            esac
+            [[ " ${steady_items[*]} " == *" $item "* ]] || steady_items+=("$item")
+        done
+        field steady --add-combo="Steady still areas (WebP below 100%)" --combo-values="$(join "${steady_items[@]}")"
+    fi
     if [[ -z $downsampler ]] && { ! no_ai "$model" || [[ $model == "$CONVERT" ]]; }; then
         downsampler_items=()
         for d in "$last_downsampler" "${DOWNSAMPLERS[@]}"; do
@@ -1725,6 +1757,9 @@ Leave empty to use <i>Output size</i>.</small>"
     if [[ -n ${answer[downsampler]+set} ]]; then
         downsampler=${answer[downsampler]%% —*}; [[ -n $downsampler ]] || downsampler=${downsampler_items[0]%% —*}
     fi
+    if [[ -n ${answer[steady]+set} ]]; then
+        steady=${answer[steady]:-${steady_items[0]}}; steady=${steady%% —*}
+    fi
     if [[ -n ${answer[denoiser]+set} ]]; then
         denoiser=${answer[denoiser]%% —*}; [[ -n $denoiser ]] || denoiser=${denoiser_items[0]%% —*}
     fi
@@ -1769,6 +1804,8 @@ fi
 
 # --- Validate and work out the final size --------------------------------------------
 format=${format:-$default_format} quality=${quality:-80} downsampler=${downsampler:-lanczos}
+[[ -z $steady ]] || last_steady=$steady
+steady=${steady:-off}
 [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )) || quality=80
 [[ -n $model && -n ${MODEL_DIR[$model]:-} ]] || die "unknown model '$model'. Available: ${MODEL_LIST[*]} $NEAREST $RESTORE $CONVERT $DENOISE"
 # nearest: whole multiples with nearest neighbour; restore: pixel art brought back to its own
@@ -1921,11 +1958,12 @@ if (( still )); then last_image_format=$format; else last_format=$format; fi
 (( nearest )) || { (( convert )) && [[ -z $width && -z $height ]]; } || last_downsampler=$downsampler
 [[ -z $denoise ]] || last_denoise=$denoise last_denoiser=$denoiser
 (( convert )) || last_model=$model
-{ mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_denoiser=%q\nlast_denoise=%q\nlast_temp=%q\nlast_dir=%q\n' \
-    "$last_task" "$last_model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_denoiser" "$last_denoise" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
+{ mkdir -p "$(dirname "$CONF")" && printf 'last_task=%q\nlast_model=%q\nlast_format=%q\nlast_image_format=%q\nlast_quality=%q\nlast_downsampler=%q\nlast_denoiser=%q\nlast_denoise=%q\nlast_steady=%q\nlast_temp=%q\nlast_dir=%q\n' \
+    "$last_task" "$last_model" "$last_format" "$last_image_format" "$last_quality" "$last_downsampler" "$last_denoiser" "$last_denoise" "$last_steady" "$last_temp" "$(dirname "$(realpath "$input")")" >"$CONF"; } 2>/dev/null || true
 
 echo "Input:  ${about// × /×}"
 q_note=", quality $quality%"; [[ $format != png ]] || q_note=""
+[[ $steady == on && $format == webp ]] && (( count > 1 && ! nearest && quality < 100 )) && q_note+=", steady still areas"
 if (( nearest )); then
     [[ $format != webp ]] || q_note=", lossless"
     how="nearest neighbour"; (( ! restore )) || how="pixel art restore"
@@ -2261,6 +2299,12 @@ gif_colors=$(qmap 0 -3.2 2 256)    # 80 and up -> 256
 # Pixel art is left exact.
 hold=$(qmap 20 0.2 0 20)    # 80 -> 4
 (( count > 1 && ! nearest )) && [[ $format == gif ]] || hold=0
+# -s on: lossy WebP compresses every frame on its own, so the slightly different redraws of
+# still areas give slightly different artifacts each frame, a shimmer in smooth gradients. A
+# hold of 2 makes still areas the same in every frame, so their artifacts stay put too.
+if [[ $steady == on && $format == webp ]] && (( count > 1 && ! nearest && quality < 100 )); then
+    hold=2
+fi
 # Error diffusion also spreads every change into the still pixels around it; below 80 an
 # ordered dither keeps still pixels the same (video often a fifth of the size), at the cost
 # of a fine pattern and a little banding
