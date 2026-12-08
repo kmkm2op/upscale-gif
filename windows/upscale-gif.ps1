@@ -11,8 +11,8 @@ The "denoise" model reduces grain and noise at the same size, without AI. -n cho
 denoiser, nlmeans (the default: sharpest, no trails on motion) or hqdn3d (much faster, but
 leaves trails on fast motion), and/or the strength, light, medium (the default) or strong:
 -n hqdn3d:strong, -n light. -n alone also chooses it.
--s on steadies still areas in lossy animated WebP (below quality 100): less shimmer in smooth
-gradients, but slower.
+-s on steadies still areas in animated WebP, MP4 and WebM below quality 100: less shimmer in
+smooth gradients, but slower.
 For pixel art, without AI or a GPU, at whole multiples (2x, 3x...) of the size: the "nearest"
 model is plain nearest-neighbour scaling, and "pixel-art-restore" first brings pixel art that
 was already enlarged (or blurred) back to its own pixels. The "none" model converts only: no
@@ -62,7 +62,7 @@ for mp4/webm output. -m nearest is nearest-neighbour scaling for pixel art: no A
 GPU, whole multiples (2x, 3x...) of the size. -m none converts only. -m denoise reduces
 grain and noise at the same size: -n nlmeans (default) or hqdn3d (faster), and/or light,
 medium (default) or strong, like -n hqdn3d:strong; -n alone chooses it. -s on steadies
-still areas in lossy animated WebP: less shimmer in smooth gradients, but slower.
+still areas in WebP, MP4 and WebM below 100%: less shimmer in smooth gradients, but slower.
 '@
 
 $Desc = @{
@@ -265,8 +265,8 @@ function Select-InputFile([string]$Dir) {
 # @{ Label = '...' } for a text box (returns its text); an optional Tip adds a tooltip.
 # @{ Note = '...' } adds text across the window (no answer). Tasks = @(...) marks the task
 # list; UpscaleOnly or DenoiseOnly fields are shown only for that task, and Shown = @(...)
-# fields only for those tasks. WebpOnly fields are shown only while the FormatBox list is on
-# webp and the QualityBox list below 100%.
+# fields only for those tasks. SteadyOnly fields are shown only while the FormatBox list is on
+# webp, mp4 or webm and the QualityBox list below 100%.
 # Returns $null when cancelled.
 function Show-Settings([string]$Info, [object[]]$Fields) {
     Use-Forms
@@ -286,7 +286,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
     $controls = New-Object Collections.Generic.List[object]
     $taskBox = $null; $taskNames = @(); $upscaleOnly = New-Object Collections.Generic.List[object]
     $denoiseOnly = New-Object Collections.Generic.List[object]; $taskOnly = New-Object Collections.Generic.List[object]
-    $webpOnly = New-Object Collections.Generic.List[object]; $formatBox = $null; $qualityBox = $null
+    $steadyOnly = New-Object Collections.Generic.List[object]; $formatBox = $null; $qualityBox = $null
     foreach ($f in $Fields) {
         if ($f.ContainsKey('Note')) {
             # A note across both columns (not an answer)
@@ -329,7 +329,7 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
         if ($f.UpscaleOnly) { $upscaleOnly.Add($l); $upscaleOnly.Add($c) }
         if ($f.DenoiseOnly) { $denoiseOnly.Add($l); $denoiseOnly.Add($c) }
         if ($f.ContainsKey('Shown')) { $taskOnly.Add(@{ C = @($l, $c); T = @($f.Shown) }) }
-        if ($f.WebpOnly) { $webpOnly.Add($l); $webpOnly.Add($c) }
+        if ($f.SteadyOnly) { $steadyOnly.Add($l); $steadyOnly.Add($c) }
         if ($f.FormatBox) { $formatBox = $c }
         if ($f.QualityBox) { $qualityBox = $c }
         $table.Controls.Add($l, 0, $row); $table.Controls.Add($c, 1, $row)
@@ -357,17 +357,17 @@ function Show-Settings([string]$Info, [object[]]$Fields) {
         }.GetNewClosure()
         $taskBox.Add_SelectedIndexChanged($sync); & $sync
     }
-    if ($webpOnly.Count) {
-        $syncWebp = {
-            $show = (-not $formatBox -or ([string]$formatBox.SelectedItem).StartsWith('webp')) -and
+    if ($steadyOnly.Count) {
+        $syncSteady = {
+            $show = (-not $formatBox -or @('webp', 'mp4', 'webm') -contains ([string]$formatBox.SelectedItem).Split(' ')[0]) -and
                 (-not $qualityBox -or -not ([string]$qualityBox.SelectedItem).StartsWith('100'))
             $table.SuspendLayout()
-            foreach ($u in $webpOnly) { $u.Visible = $show }
+            foreach ($u in $steadyOnly) { $u.Visible = $show }
             $table.ResumeLayout()
         }.GetNewClosure()
-        if ($formatBox) { $formatBox.Add_SelectedIndexChanged($syncWebp) }
-        if ($qualityBox) { $qualityBox.Add_SelectedIndexChanged($syncWebp) }
-        & $syncWebp
+        if ($formatBox) { $formatBox.Add_SelectedIndexChanged($syncSteady) }
+        if ($qualityBox) { $qualityBox.Add_SelectedIndexChanged($syncSteady) }
+        & $syncSteady
     }
     try {
         if ($form.ShowDialog() -ne 'OK') { return $null }
@@ -2258,12 +2258,12 @@ function Invoke-Main {
             $label = 'Quality (higher is better but larger)'; if ($still) { $label += ', not used for PNG' }
             $fields += @{ Label = $label; Items = @($qualityValues | ForEach-Object { "$_%" }); QualityBox = $true }; $keys += 'quality'
         }
-        # Only for animated WebP below quality 100 (hidden for other choices)
+        # Only for animated WebP, MP4 and WebM below quality 100 (hidden for other choices)
         $steadyValues = @()
-        if (-not $steadyMode -and -not $still -and (-not $format -or $format -eq 'webp') -and $quality -ne '100') {
+        if (-not $steadyMode -and -not $still -and (-not $format -or @('webp', 'mp4', 'webm') -contains $format) -and $quality -ne '100') {
             foreach ($t in @($last.steady, 'off', 'on')) { if (@('off', 'on') -contains $t -and $steadyValues -notcontains $t) { $steadyValues += $t } }
             $steadyDesc = @{ off = 'each frame compressed as it is'; on = 'still areas kept the same: less shimmer in smooth gradients, slower' }
-            $fields += @{ Label = 'Steady still areas (WebP below 100%)'; WebpOnly = $true
+            $fields += @{ Label = 'Steady still areas (WebP, MP4, WebM below 100%)'; SteadyOnly = $true
                 Items = @($steadyValues | ForEach-Object { "$_ - $($steadyDesc[$_])" }) }; $keys += 'steady'
         }
         $downsamplerValues = @()
@@ -2503,7 +2503,8 @@ function Invoke-Main {
 
     Write-Host "Input:  $($about -replace " $x ", 'x')"
     $qNote = if ($format -eq 'png') { '' } else { ", quality $q%" }
-    if ($steadyMode -eq 'on' -and $format -eq 'webp' -and $count -ge 2 -and -not $nearestMode -and $q -lt 100) { $qNote += ', steady still areas' }
+    $steadyApplies = $steadyMode -eq 'on' -and @('webp', 'mp4', 'webm') -contains $format -and $count -ge 2 -and -not $nearestMode -and $q -lt 100
+    if ($steadyApplies) { $qNote += ', steady still areas' }
     if ($nearestMode) {
         if ($format -eq 'webp') { $qNote = ', lossless' }
         $how = if ($restoreMode) { 'pixel art restore' } else { 'nearest neighbour' }
@@ -2757,9 +2758,11 @@ function Invoke-Main {
         $hold = & $qmap 20 0.2 0 20   # 80 -> 4
         if ($count -lt 2 -or $nearestMode -or $format -ne 'gif') { $hold = 0 }
         # -s on: lossy WebP compresses every frame on its own, so the slightly different redraws of
-        # still areas give slightly different artifacts each frame, a shimmer in smooth gradients. A
-        # hold of 2 makes still areas the same in every frame, so their artifacts stay put too.
-        if ($steadyMode -eq 'on' -and $format -eq 'webp' -and $count -ge 2 -and -not $nearestMode -and $q -lt 100) { $hold = 2 }
+        # still areas give slightly different artifacts each frame, a shimmer in smooth gradients;
+        # MP4 and WebM reuse the previous frame, but at high quality copy those differences
+        # faithfully. A hold of 2 makes still areas the same in every frame, so their artifacts stay
+        # put too (and high-quality MP4 often comes out much smaller). AVIF is about as steady without it.
+        if ($steadyApplies) { $hold = 2 }
         # Error diffusion also spreads every change into the still pixels around it; below 80 an
         # ordered dither keeps still pixels the same (video often a fifth of the size), at the cost
         # of a fine pattern and a little banding
@@ -2770,7 +2773,9 @@ function Invoke-Main {
             $held = Join-Path $work 'held'
             [void](New-Item -ItemType Directory -Path $held)
             $t = "if(gt(abs(x-y)\,$hold)\,255\,0)"
-            $g = "[0:v]$resize,format=gbrap,split[n1][n2];[1:v]format=gbrap,split[p1][p2];" +
+            # (without the padding of odd MP4/WebM sizes: the encoding resizes and pads these frames again)
+            $r = $resize; if ($pad -and $r.EndsWith($pad)) { $r = $r.Substring(0, $r.Length - $pad.Length) }
+            $g = "[0:v]$r,format=gbrap,split[n1][n2];[1:v]format=gbrap,split[p1][p2];" +
                 "[n1][p1]lut2=c0=${t}:c1=${t}:c2=${t}:c3=$t,extractplanes=g+b+r+a[g][b][r][a];" +
                 "[g][b]blend=all_mode=lighten[m1];[m1][r]blend=all_mode=lighten[m2];[m2][a]blend=all_mode=lighten,split=4[q0][q1][q2][q3];" +
                 "[q0][q1][q2][q3]mergeplanes=format=gbrap:map0s=0:map1s=1:map2s=2:map3s=3:map1p=0:map2p=0:map3p=0,split[ma][mb];" +
@@ -2785,7 +2790,7 @@ function Invoke-Main {
                 Update-Watch $w
                 $f = Join-Path $upscaled ('{0:D6}.png' -f $i); $o = Join-Path $held ('{0:D6}.png' -f $i)
                 $a = if ($prev) { @('-nostdin', '-v', 'error', '-i', $f, '-i', $prev, '-filter_complex', $g, '-compression_level', '1', $o) }
-                else { @('-nostdin', '-v', 'error', '-i', $f, '-vf', "$resize,format=rgba", '-compression_level', '1', $o) }
+                else { @('-nostdin', '-v', 'error', '-i', $f, '-vf', "$r,format=rgba", '-compression_level', '1', $o) }
                 if ((Invoke-Tool $script:FFmpeg $a).Code -ne 0) { Fail 'ffmpeg could not prepare the frames' }
                 $prev = $o
             }

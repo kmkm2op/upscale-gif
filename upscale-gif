@@ -16,8 +16,8 @@
 # grain and noise, at the same size and without AI. -n chooses the denoiser, nlmeans (the
 # default: sharpest, no trails on motion) or hqdn3d (much faster, but leaves trails on fast
 # motion), and/or the strength, light, medium (the default) or strong: -n hqdn3d:strong,
-# -n light. -n alone also chooses -m denoise. -s on steadies still areas in lossy animated
-# WebP (below quality 100): less shimmer in smooth gradients, but slower. -t: where the
+# -n light. -n alone also chooses -m denoise. -s on steadies still areas in animated WebP,
+# MP4 and WebM below quality 100: less shimmer in smooth gradients, but slower. -t: where the
 # temporary frames go, disk (the default) or ram (only if they fit in half the available
 # memory; the settings window offers it then).
 # Made for GIFs, short clips and images; long videos are better served by a video upscaler
@@ -1311,7 +1311,7 @@ read -r -d '' GTK_FORM_PY <<'PY' || true
 # only the fields the chosen task uses, and model-list headings can't be chosen. The
 # fields come on stdin, one per line, separated by \x1f: "T text", "B button label",
 # "F key combo|entry label flags selected" (flags: task; upscale, convert, denoise or same, for
-# the fields only those tasks, or only Convert and Denoise, use; webp, for WebP below 100%), then the field's items "I text"
+# the fields only those tasks, or only Convert and Denoise, use; steady, for WebP, MP4 and WebM below 100%), then the field's items "I text"
 # or headings "H text"; "N flags text" adds a note. Prints the answers like zenity --forms;
 # exits 1 when cancelled and 3 when GTK can't be used (GTK_FORM_CHECK=1 only checks that).
 import os
@@ -1407,9 +1407,9 @@ def build(spec):
     keyed = {f.get("key"): w for f, w in widgets}
     fmt, quality = keyed.get("format"), keyed.get("quality")
 
-    # Fields marked webp are only for WebP below quality 100
-    def webp_lossy():
-        return (fmt is None or value(fmt).lower().startswith("webp")) and (
+    # Fields marked steady are only for WebP, MP4 and WebM below quality 100
+    def steady_ok():
+        return (fmt is None or value(fmt).split(" ")[0].lower() in ("webp", "mp4", "webm")) and (
             quality is None or not value(quality).startswith("100"))
 
     # Only the fields the chosen task (and format) uses are shown (the window shrinks to fit)
@@ -1418,8 +1418,8 @@ def build(spec):
         for flags, ws in shown:
             show = t is None or not ({"upscale", "convert", "denoise", "same"} & set(flags)) or t in flags or (
                 "same" in flags and t in ("convert", "denoise"))
-            if "webp" in flags:
-                show = show and webp_lossy()
+            if "steady" in flags:
+                show = show and steady_ok()
             for w in ws:
                 w.set_visible(show)
         if t is not None:
@@ -1485,7 +1485,7 @@ gtk_form() {
                 csize) flags=convert ;;
                 custom | downsampler) flags=upscale,convert ;;
                 denoise | denoiser) flags=denoise ;;
-                steady) flags=webp ;;
+                steady) flags=steady ;;
                 temp) flags=$temp_flags ;;
             esac
             if [[ $a == --add-combo=* ]]; then
@@ -1679,8 +1679,9 @@ Leave empty to use <i>Output size</i>.</small>"
         quality_label="Quality (higher is better but larger)"; (( still )) && quality_label+=", not used for PNG"
         field quality --add-combo="$quality_label" --combo-values="$(join "${quality_items[@]}")"
     fi
-    # Only for animated WebP below quality 100 (the GTK window hides it for other choices)
-    if [[ -z $steady ]] && (( ! still )) && [[ -z $format || $format == webp ]] && [[ ${quality:-0} != 100 ]]; then
+    # Only for animated WebP, MP4 and WebM below quality 100 (the GTK window hides it for other
+    # choices)
+    if [[ -z $steady ]] && (( ! still )) && [[ -z $format || $format =~ ^(webp|mp4|webm)$ ]] && [[ ${quality:-0} != 100 ]]; then
         steady_items=()
         for t in "$last_steady" off on; do
             case $t in
@@ -1690,7 +1691,7 @@ Leave empty to use <i>Output size</i>.</small>"
             esac
             [[ " ${steady_items[*]} " == *" $item "* ]] || steady_items+=("$item")
         done
-        field steady --add-combo="Steady still areas (WebP below 100%)" --combo-values="$(join "${steady_items[@]}")"
+        field steady --add-combo="Steady still areas (WebP, MP4, WebM below 100%)" --combo-values="$(join "${steady_items[@]}")"
     fi
     if [[ -z $downsampler ]] && { ! no_ai "$model" || [[ $model == "$CONVERT" ]]; }; then
         downsampler_items=()
@@ -1806,6 +1807,7 @@ fi
 format=${format:-$default_format} quality=${quality:-80} downsampler=${downsampler:-lanczos}
 [[ -z $steady ]] || last_steady=$steady
 steady=${steady:-off}
+steady_applies() { [[ $steady == on && $format =~ ^(webp|mp4|webm)$ ]] && (( count > 1 && ! nearest && quality < 100 )); }
 [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )) || quality=80
 [[ -n $model && -n ${MODEL_DIR[$model]:-} ]] || die "unknown model '$model'. Available: ${MODEL_LIST[*]} $NEAREST $RESTORE $CONVERT $DENOISE"
 # nearest: whole multiples with nearest neighbour; restore: pixel art brought back to its own
@@ -1963,7 +1965,7 @@ if (( still )); then last_image_format=$format; else last_format=$format; fi
 
 echo "Input:  ${about// × /×}"
 q_note=", quality $quality%"; [[ $format != png ]] || q_note=""
-[[ $steady == on && $format == webp ]] && (( count > 1 && ! nearest && quality < 100 )) && q_note+=", steady still areas"
+! steady_applies || q_note+=", steady still areas"
 if (( nearest )); then
     [[ $format != webp ]] || q_note=", lossless"
     how="nearest neighbour"; (( ! restore )) || how="pixel art restore"
@@ -2300,11 +2302,11 @@ gif_colors=$(qmap 0 -3.2 2 256)    # 80 and up -> 256
 hold=$(qmap 20 0.2 0 20)    # 80 -> 4
 (( count > 1 && ! nearest )) && [[ $format == gif ]] || hold=0
 # -s on: lossy WebP compresses every frame on its own, so the slightly different redraws of
-# still areas give slightly different artifacts each frame, a shimmer in smooth gradients. A
-# hold of 2 makes still areas the same in every frame, so their artifacts stay put too.
-if [[ $steady == on && $format == webp ]] && (( count > 1 && ! nearest && quality < 100 )); then
-    hold=2
-fi
+# still areas give slightly different artifacts each frame, a shimmer in smooth gradients; MP4
+# and WebM reuse the previous frame, but at high quality copy those differences faithfully. A
+# hold of 2 makes still areas the same in every frame, so their artifacts stay put too (and
+# high-quality MP4 often comes out much smaller). AVIF is about as steady without it.
+! steady_applies || hold=2
 # Error diffusion also spreads every change into the still pixels around it; below 80 an
 # ordered dither keeps still pixels the same (video often a fifth of the size), at the cost
 # of a fine pattern and a little banding
@@ -2315,8 +2317,9 @@ single=(); (( ! still )) || single=(-frames:v 1)   # a still AVIF, not a one-fra
 # (already steadied) frame taken from it. Exact: the masks are 0 or 255, applied with and/or.
 count_held() { count_files "$work/held"; }
 hold_frames() {
-    local i f o prev="" t="if(gt(abs(x-y)\,$hold)\,255\,0)" g
-    g="[0:v]$resize,format=gbrap,split[n1][n2];[1:v]format=gbrap,split[p1][p2];"
+    # (without the padding of odd MP4/WebM sizes: the encoding resizes and pads these frames again)
+    local i f o prev="" t="if(gt(abs(x-y)\,$hold)\,255\,0)" g r=${resize%"$pad"}
+    g="[0:v]$r,format=gbrap,split[n1][n2];[1:v]format=gbrap,split[p1][p2];"
     g+="[n1][p1]lut2=c0=$t:c1=$t:c2=$t:c3=$t,extractplanes=g+b+r+a[g][b][r][a];"
     g+="[g][b]blend=all_mode=lighten[m1];[m1][r]blend=all_mode=lighten[m2];[m2][a]blend=all_mode=lighten,split=4[q0][q1][q2][q3];"
     g+="[q0][q1][q2][q3]mergeplanes=format=gbrap:map0s=0:map1s=1:map2s=2:map3s=3:map1p=0:map2p=0:map3p=0,split[ma][mb];"
@@ -2325,7 +2328,7 @@ hold_frames() {
     for ((i = 1; i <= count; i++)); do
         f=$scaled/$(printf %06d "$i").png o=$work/held/$(printf %06d "$i").png
         if [[ -z $prev ]]; then
-            ffmpeg -nostdin -v error -i "$f" -vf "$resize,format=rgba" -compression_level 1 "$o" || return 1
+            ffmpeg -nostdin -v error -i "$f" -vf "$r,format=rgba" -compression_level 1 "$o" || return 1
         else
             ffmpeg -nostdin -v error -i "$f" -i "$prev" -filter_complex "$g" -compression_level 1 "$o" || return 1
         fi

@@ -86,6 +86,13 @@ the encoder identical and their artifacts stay put. On a soft-shaded anime clip 
 about 40% of the flicker, for 3–5% more space and a slower encode (11.5 s of 1440p took 7
 minutes instead of 4); on game footage it did no harm.
 
+It works for MP4 and WebM too, which reuse the previous frame but at high quality copy those
+tiny redraw differences faithfully. On a soft-shaded anime clip upscaled at 95%, MP4 with
+it flickered a fifth as much and came out 4× smaller (at 80%, half as much flicker but 13%
+larger), and WebM flickered a quarter less and came out a little smaller. AVIF is about as
+steady without it (and came out twice as large with it), so it isn't offered there; GIF
+always holds still pixels below 100%.
+
 Temporary frames go to `~/.cache/upscale-gif.XXXXXX` (or `$XDG_CACHE_HOME`), not `/tmp`,
 because they can take several GB. That folder is deleted when the script exits.
 
@@ -163,7 +170,7 @@ upscale-gif -h     # help
 | `-d downsampler` | `lanczos` (default), `spline`, `bicubic` or `area`; see [Downsamplers](#downsamplers) |
 | `-n denoiser:strength` | For `-m denoise`: the denoiser, `nlmeans` (default) or `hqdn3d`, and/or the strength, `light`, `medium` (default) or `strong`, like `-n hqdn3d:strong` or `-n light`; on its own it chooses `-m denoise`. See [Denoising only](#denoising-only-denoise) |
 | `-g gpu`    | GPU ID as listed by `-c`, a list such as `0,1`, or `auto` |
-| `-s on\|off` | Steady still areas in lossy animated WebP (below quality 100): `off` (default) or `on`. See [How it works](#how-it-works) |
+| `-s on\|off` | Steady still areas in animated WebP, MP4 and WebM below quality 100: `off` (default) or `on`. See [How it works](#how-it-works) |
 | `-t where`  | Temporary frames: `disk` (default) or `ram`; see [Temporary files](#temporary-files). Linux only |
 | `-o output` | Output file. Default: `<input>_<W>x<H>.<format>` next to the input |
 
@@ -179,8 +186,8 @@ Anything you don't give on the command line is asked for:
   needs PyGObject; the zenity form instead shows all of them and says which are used.) The model list is grouped by use: General, Photos, Compressed or
   noisy pictures, Anime, cartoons and digital art, Pixel art, and Other models (your custom
   ones); choosing a group's heading picks its first model. The size list offers 2×/3×/4×,
-  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, for WebP below 100%
-  whether to steady still areas, and with more than one GPU, which GPU to use.
+  720p–2160p presets and 1× (the original size, for 1× models). It also asks for the quality and downsampler, for WebP, MP4 and WebM
+  below 100% whether to steady still areas, and with more than one GPU, which GPU to use.
 
 The last task, model, format, quality, downsampler, denoiser, denoise strength, steady
 setting and folder you used are saved in
