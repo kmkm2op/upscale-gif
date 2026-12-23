@@ -1,6 +1,15 @@
 <!-- Every version's notes, newest first, then the Download section. The release workflow
      publishes only the tagged version's "What's new" section and the Download section. -->
 
+## What's new in 0.4.2
+
+- **Steady still areas for MP4 and WebM too:** the optional setting from 0.4.1 now also
+  works for MP4 and WebM below quality 100, not just WebP. At high quality these copy the
+  tiny differences AI upscaling redraws into still areas; with the setting on, an
+  AI-upscaled anime clip at 95% came out as MP4 4× smaller with a fifth of the flicker, and
+  as WebM slightly smaller with a quarter less flicker. It isn't offered for AVIF, which is
+  about as steady without it. Off by default; on the command line: `-s on`.
+
 ## What's new in 0.4.1
 
 - **Convert can shrink:** the *Convert* task now offers its own output size list: the
